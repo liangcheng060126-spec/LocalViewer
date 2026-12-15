@@ -1,0 +1,22 @@
+{
+  "version": "1.14.17",
+  "asset": "https://github.com/zmz125000/LocalViewer/releases/download/1.14.17/LocalViewer-1.14.17-default-universal.apk",
+  "apkSha256": "8d67240df5b369c41ff738e59c8097a2ab09699f2b7be7f6810bb941f44c6a24",
+  "libraries": [
+    {
+      "abi": "arm64-v8a",
+      "sha256": "1033177265c803bd69db79b2cd2bc12320db8c80a68f5094ec78ec5868f63036",
+      "ffmpegSha256": "d058c89e1c31f7ca98804eea7bcfb48853d68c1379925fb0bb1b15aac9e9bfde"
+    },
+    {
+      "abi": "x86_64",
+      "sha256": "3d7943c810811358d6e793335e77a1e264ddc4b11e1bcb72580f2bd4f3642354",
+      "ffmpegSha256": "1a586135f9ed2fbd1220812326bf3de90c585de0897c856eb22d0a200989cc99"
+    },
+    {
+      "abi": "armeabi-v7a",
+      "sha256": "c1b81a732982b2e7e98e76325554dc5c87e4fe8307dba59f01fb76c233f59408",
+      "ffmpegSha256": "6c5ad09baa01260b47f861109e91227f9430d036c252d6115f933d4357d5143c"
+    }
+  ]
+}

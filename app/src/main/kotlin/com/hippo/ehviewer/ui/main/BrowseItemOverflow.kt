@@ -1,6 +1,11 @@
 package com.hippo.ehviewer.ui.main
 
+import android.app.Activity
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +36,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import com.ehviewer.core.i18n.R
+import com.ehviewer.core.files.resolveMediaStorePathToContentUri
 import com.ehviewer.core.util.logcat
 import com.ehviewer.core.util.withIOContext
 import com.hippo.ehviewer.R as AppR
@@ -42,6 +48,9 @@ import com.hippo.ehviewer.image.hdr.visibleForSources
 import com.hippo.ehviewer.library.BrowseFolderId
 import com.hippo.ehviewer.library.BrowseManualHidePersist
 import com.hippo.ehviewer.library.FileRemovalAction
+import com.hippo.ehviewer.library.BrowseSession
+import com.hippo.ehviewer.library.ExplorerWindows
+import com.hippo.ehviewer.library.isInsideTrashPath
 import com.hippo.ehviewer.library.canOpenAsText
 import com.hippo.ehviewer.shortcuts.FolderHomeShortcut
 import com.hippo.ehviewer.shortcuts.FolderShortcutTarget
@@ -167,6 +176,17 @@ fun BrowseItemOverflowButton(
     val useTrashBin by Settings.useTrashBin.collectAsState()
     val enableFileDeletion by Settings.enableFileDeletion.collectAsState()
     val removalSource = actions.removalSource ?: actions.uploadSource
+    val deviceMediaPath = removalSource?.takeIf {
+        !actions.selectFolder && it.kind == ExplorerWindows.Kind.Local &&
+            it.path.startsWith("mediastore:") && !isInsideTrashPath(it.path)
+    }?.path
+    val deviceTrashLauncher = if (deviceMediaPath != null) {
+        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                BrowseSession.notifyLocalMutation(listOf(deviceMediaPath.substringBeforeLast('/')))
+            }
+        }
+    } else null
     val galleryRemoval = actions.kind == BrowseOverflowKind.Gallery
     val removalAction = if (useTrashBin) FileRemovalAction.Trash else FileRemovalAction.Delete
     val confirmDelete = rememberNetworkDeleteConfirmation(removalAction)
@@ -487,7 +507,29 @@ fun BrowseItemOverflowButton(
                     onClick = { beginUpload(saveQuick = false) },
                 )
             }
-            if (enableFileDeletion && removalSource?.let {
+            if (enableFileDeletion && useTrashBin && deviceMediaPath != null && deviceTrashLauncher != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_trash)) },
+                    onClick = {
+                        expanded = false
+                        scope.launch {
+                            try {
+                                val intent = withIOContext {
+                                    val uri = resolveMediaStorePathToContentUri(deviceMediaPath)
+                                        ?: throw IllegalArgumentException("Media item is unavailable")
+                                    MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
+                                }
+                                deviceTrashLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logcat("FileDelete", e)
+                                snackbar.showSnackbar(context.getString(R.string.permanent_delete_unsupported))
+                            }
+                        }
+                    },
+                )
+            } else if (enableFileDeletion && removalSource?.let {
                     com.hippo.ehviewer.library.canRemoveItem(it, removalAction)
                 } == true
             ) {

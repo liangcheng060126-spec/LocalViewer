@@ -1,6 +1,9 @@
 package com.hippo.ehviewer.ui.reader
 
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.fillMaxSize
+import eu.kanade.tachiyomi.ui.reader.viewer.getAction
+import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +37,7 @@ fun GalleryPager(
     onPrevFolder: () -> Unit = {},
     onNextFolder: () -> Unit = {},
     onBack: () -> Unit = {},
+    onAutoTurnStart: () -> Unit = {},
     /** Landscape dual pref active (pref + landscape) for paged modes. */
     dualActive: Boolean = false,
     /** Horizontal strip active for webtoon modes (Strip mode or landscape horizontal strip). */
@@ -48,6 +52,7 @@ fun GalleryPager(
     slideshowAutoScroll: SlideshowAutoScrollState? = null,
 ) {
     val isPagerType = !ReadingModeType.isWebtoon(type)
+    val pressHoldZoom by Settings.pressHoldZoom.collectAsState()
     val pagerDual = isPagerDual(dualActive, type)
     val pagerNavigation by Settings.readerPagerNav.collectAsState()
     val pagerInvertMode by Settings.readerPagerNavInverted.collectAsState()
@@ -81,47 +86,105 @@ fun GalleryPager(
         }
         if (!isPagerType) onNavModeChange()
     }
-    if (isPagerType) {
-        PagerViewer(
-            pagerState = pagerState,
-            isRtl = type == RIGHT_TO_LEFT,
-            isVertical = type == VERTICAL,
-            pageLoader = pageLoader,
-            slideshowAutoScroll = slideshowAutoScroll,
-            navigator = { navigator },
-            onSelectPage = onSelectPage,
-            onMenuRegionClick = onMenuRegionClick,
-            onPrevFolder = onPrevFolder,
-            onNextFolder = onNextFolder,
-            onBack = onBack,
-            dualPage = pagerDual,
-            landscapeCover = landscapeCover,
-            modifier = modifier.readerMouseWheelPages { forward ->
-                if (forward) pagerState.moveToNext() else pagerState.moveToPrevious()
-            },
-        )
-    } else {
-        WebtoonViewer(
-            stripState = webtoonStripState,
-            withGaps = type == CONTINUOUS_VERTICAL,
-            pageLoader = pageLoader,
-            navigator = { navigator },
-            onSelectPage = onSelectPage,
-            onMenuRegionClick = onMenuRegionClick,
-            onPrevFolder = onPrevFolder,
-            onNextFolder = onNextFolder,
-            onBack = onBack,
-            horizontal = webtoonHorizontal,
-            horizontalRtl = webtoonRtl,
-            dualPage = webtoonDual,
-            landscapeCover = landscapeCover,
-            modifier = modifier.readerMouseWheelList(webtoonStripState),
-        )
-    }
-    NavigationOverlay(showNavigationOverlay, regions, modifier = Modifier.fillMaxSize())
-    // Paged modes only (LTR / RTL / vertical page) — not webtoon / continuous.
-    // Drawn above content + nav hint so the flash fully covers the reader surface.
-    if (isPagerType) {
-        EInkRefreshOverlay(pagerState = pagerState)
+    ReaderAutoTurnHost(
+        modifier = modifier,
+        enabled = pressHoldZoom <= 0,
+        documentKey = pageLoader,
+        onStart = onAutoTurnStart,
+        allowModeSwitch = true,
+        defaultMode = if (isPagerType) ReaderAutoTurnMode.Page else ReaderAutoTurnMode.Scroll,
+        modePreference = Settings.imageAutoTurnMode,
+        forwardAt = { point ->
+            when (navigator.getAction(point)) {
+                NavigationRegion.PREV -> false
+                NavigationRegion.LEFT -> type == RIGHT_TO_LEFT || (webtoonHorizontal && webtoonRtl)
+                NavigationRegion.RIGHT -> type != RIGHT_TO_LEFT && !(webtoonHorizontal && webtoonRtl)
+                else -> true
+            }
+        },
+        onTurn = { forward ->
+            val step = if (forward) 1 else -1
+            if (isPagerType) {
+                val target = pagerState.currentPage + step
+                if (target in 0 until pagerState.pageCount) {
+                    pagerState.scrollToPage(target)
+                    true
+                } else false
+            } else {
+                val index = webtoonStripState.firstVisibleItemIndex
+                val offset = webtoonStripState.firstVisibleItemScrollOffset
+                val target = index + step
+                if (target in 0 until webtoonStripState.layoutInfo.totalItemsCount) {
+                    webtoonStripState.scrollToItem(target)
+                    webtoonStripState.firstVisibleItemIndex != index || webtoonStripState.firstVisibleItemScrollOffset != offset
+                } else false
+            }
+        },
+        onContinuousScroll = { forward, rate, dt ->
+            val fraction = 0.9f * rate * dt * if (forward) 1f else -1f
+            if (isPagerType) {
+                val canScroll = if (forward) pagerState.canScrollForward else pagerState.canScrollBackward
+                if (canScroll) pagerState.scrollBy(pagerState.layoutInfo.pageSize * fraction)
+                canScroll
+            } else {
+                val canScroll = if (forward) webtoonStripState.canScrollForward else webtoonStripState.canScrollBackward
+                if (canScroll) {
+                    val viewport = webtoonStripState.layoutInfo.viewportSize
+                    val size = if (webtoonHorizontal) viewport.width else viewport.height
+                    webtoonStripState.scrollBy(size * fraction)
+                }
+                canScroll
+            }
+        },
+        onPageActions = {
+            val index = if (!isPagerType) (if (webtoonDual) dualFirstPageIndex(webtoonStripState.firstVisibleItemIndex, landscapeCover) else webtoonStripState.firstVisibleItemIndex) else if (pagerDual) {
+                dualFirstPageIndex(pagerState.currentPage, landscapeCover)
+            } else pagerState.currentPage
+            pageLoader.pages.getOrNull(index)?.let(onSelectPage)
+        },
+    ) {
+        if (isPagerType) {
+            PagerViewer(
+                pagerState = pagerState,
+                isRtl = type == RIGHT_TO_LEFT,
+                isVertical = type == VERTICAL,
+                pageLoader = pageLoader,
+                slideshowAutoScroll = slideshowAutoScroll,
+                navigator = { navigator },
+                onSelectPage = onSelectPage,
+                onMenuRegionClick = onMenuRegionClick,
+                onPrevFolder = onPrevFolder,
+                onNextFolder = onNextFolder,
+                onBack = onBack,
+                dualPage = pagerDual,
+                landscapeCover = landscapeCover,
+                modifier = Modifier.fillMaxSize().readerMouseWheelPages { forward ->
+                    if (forward) pagerState.moveToNext() else pagerState.moveToPrevious()
+                },
+            )
+        } else {
+            WebtoonViewer(
+                stripState = webtoonStripState,
+                withGaps = type == CONTINUOUS_VERTICAL,
+                pageLoader = pageLoader,
+                navigator = { navigator },
+                onSelectPage = onSelectPage,
+                onMenuRegionClick = onMenuRegionClick,
+                onPrevFolder = onPrevFolder,
+                onNextFolder = onNextFolder,
+                onBack = onBack,
+                horizontal = webtoonHorizontal,
+                horizontalRtl = webtoonRtl,
+                dualPage = webtoonDual,
+                landscapeCover = landscapeCover,
+                modifier = Modifier.fillMaxSize().readerMouseWheelList(webtoonStripState),
+            )
+        }
+        NavigationOverlay(showNavigationOverlay, regions, modifier = Modifier.fillMaxSize())
+        // Paged modes only (LTR / RTL / vertical page) — not webtoon / continuous.
+        // Drawn above content + nav hint so the flash fully covers the reader surface.
+        if (isPagerType) {
+            EInkRefreshOverlay(pagerState = pagerState)
+        }
     }
 }

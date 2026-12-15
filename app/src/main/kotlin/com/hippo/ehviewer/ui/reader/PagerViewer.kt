@@ -372,19 +372,16 @@ private fun DualPageContainer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(hasLongClick) {
-                    detectTapGestures(
-                        onLongPress = if (hasLongClick) ({ currentFallbackLongClick?.invoke(it) }) else null,
-                        onTap = { currentOnTap(null, it) },
-                    )
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { currentOnTap(null, it) })
                 },
             contentAlignment = Alignment.Center,
         ) {
             val zoomMod = pressHoldZoom.releaseModifier.zoomable(
                 state = zoomableState,
                 onClick = onTap.partially1(zoomableState),
-                onLongClick = pressHoldZoom.onLongClick,
-                onDoubleClick = onDoubleClick,
+                onLongClick = null,
+                onDoubleClick = null,
             )
             if (solo) {
                 val page = leftPage ?: rightPage!!
@@ -574,17 +571,14 @@ private fun PageContainer(
                 pageLoader = pageLoader,
                 contentScale = ContentScale.Inside,
                 viewportSize = layoutSize,
-                modifier = Modifier.pointerInput(hasLongClick) {
-                    detectTapGestures(
-                        onLongPress = if (hasLongClick) ({ currentFallbackLongClick?.invoke(it) }) else null,
-                        onTap = { currentOnTap(null, it) },
-                    )
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onTap = { currentOnTap(null, it) })
                 },
                 contentModifier = pressHoldZoom.releaseModifier.zoomable(
                     state = zoomableState,
                     onClick = onTap.partially1(zoomableState),
-                    onLongClick = pressHoldZoom.onLongClick,
-                    onDoubleClick = onDoubleClick,
+                    onLongClick = null,
+                    onDoubleClick = null,
                 ),
             )
         }

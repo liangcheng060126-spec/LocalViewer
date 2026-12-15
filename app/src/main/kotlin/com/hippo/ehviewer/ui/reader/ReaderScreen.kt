@@ -617,6 +617,7 @@ fun ReaderScreen(pageLoader: ReaderSession, info: BaseGalleryInfo?, args: Reader
     val dualPagePref by Settings.dualPageLandscape.collectAsState()
     val dualPageGap by Settings.dualPageGap.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var manualAutoTurn by remember(pageLoader, readingMode) { mutableStateOf(false) }
     val slideshow = readingMode == ReadingModeType.SLIDESHOW
     val slideshowKeepScreenOn by Settings.slideshowKeepScreenOn.collectAsState()
     val slideshowDualPages by Settings.slideshowDualPages.collectAsState()
@@ -1188,7 +1189,8 @@ fun ReaderScreen(pageLoader: ReaderSession, info: BaseGalleryInfo?, args: Reader
                 pagerState = pagerState,
                 webtoonStripState = webtoonStripState,
                 pageLoader = pageLoader,
-                slideshowAutoScroll = autoScrollState.takeIf { slideshow && slideshowAutoScroll },
+                slideshowAutoScroll = autoScrollState.takeIf { slideshow && slideshowAutoScroll && !manualAutoTurn },
+                onAutoTurnStart = { manualAutoTurn = true },
                 showNavigationOverlay = showNavigationOverlay,
                 onNavigationModeChange = { showNavigationOverlay = true },
                 onSelectPage = onSelectPage,
@@ -1274,6 +1276,7 @@ fun ReaderScreen(pageLoader: ReaderSession, info: BaseGalleryInfo?, args: Reader
         }
         LaunchedEffect(
             pageLoader,
+            manualAutoTurn,
             slideshow,
             slideshowSeconds,
             slideshowAutoScroll,
@@ -1284,7 +1287,7 @@ fun ReaderScreen(pageLoader: ReaderSession, info: BaseGalleryInfo?, args: Reader
             landscapeCover,
             lifecycleOwner,
         ) {
-            if (!slideshow) return@LaunchedEffect
+            if (!slideshow || manualAutoTurn) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 runSlideshowTimer(
                     viewports = snapshotFlow {

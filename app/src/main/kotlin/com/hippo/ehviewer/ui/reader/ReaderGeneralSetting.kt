@@ -161,7 +161,7 @@ fun ReaderGeneralSetting(
                 stringResource(id = R.string.pref_decode_size_3x),
                 stringResource(id = R.string.pref_decode_size_origin),
             ),
-            values = ReaderToneMapper.entries.indices.toList(),
+            values = listOf(0, 1, 2, 3, 4),
             field = Settings.readerDecodeSize.asMutableState(),
         )
     }
@@ -216,10 +216,6 @@ fun ReaderGeneralSetting(
     SwitchChoice(
         title = stringResource(id = R.string.pref_reader_hide_fab),
         field = Settings.readerHideFab.asMutableState(),
-    )
-    SwitchChoice(
-        title = stringResource(id = R.string.pref_double_tap_to_zoom),
-        field = Settings.doubleTapToZoom.asMutableState(),
     )
     val fullscreen = Settings.fullscreen.asMutableState()
     SwitchChoice(

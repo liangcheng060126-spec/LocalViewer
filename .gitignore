@@ -20,3 +20,9 @@ plan.md
 /main3
 /app/src/test/resources/
 /JXRConverter
+/*.apk
+/build-local.log
+/verification/apk-native-check.json
+/app/keystore/*.jks
+/.local-backup/
+/.upstream/

@@ -1,268 +1,55 @@
-<p align="right">
-  <strong>English</strong>
-  <span> | </span>
-  <a href="/docs/README/zh-cn.md">
-  简体中文
-  </a>
-  <span> | </span>
-  <a href="/docs/README/zh-tw.md">
-  正體中文
-  </a>
-  <span> | </span>
-  <a href="/docs/README/ja.md">
-  日本語
-  </a>
-</p>
+# LocalViewer 阅读增强版
 
-<h1 align="center">
-  <img src="https://github.com/zmz125000/LocalViewer-art/blob/master/ic_launcher-playstore.webp" width="200" alt="EhViewer">
-  <br>LocalViewer<br>
-</h1>
+[**下载 Android 安装包**](https://github.com/liangcheng060126-spec/LocalViewer/releases/download/1.14.17.1/LocalViewer-1.14.17.1-arm64-v8a.apk) · [版本更新与源码](https://github.com/liangcheng060126-spec/LocalViewer/releases) · [上游项目](https://github.com/zmz125000/LocalViewer)
 
-<p align="center">
-  <a href="https://github.com/zmz125000/LocalViewer/actions/workflows/ci.yml">
-    <img src="https://github.com/zmz125000/LocalViewer/actions/workflows/ci.yml/badge.svg" alt="Github Actions">
-  </a>
-  <a href="/LICENSE">
-    <img src="https://img.shields.io/github/license/zmz125000/LocalViewer" alt="LICENSE">
-  </a>
-  <a href="https://github.com/zmz125000/LocalViewer/releases">
-    <img src="https://img.shields.io/github/v/release/zmz125000/LocalViewer" alt="Release">
-  </a>
-  <a href="https://github.com/zmz125000/LocalViewer/issues">
-    <img src="https://img.shields.io/github/issues/zmz125000/LocalViewer" alt="Issues">
-  </a>
-</p>
-<p align="center">
-  <a href="https://github.com/zmz125000/LocalViewer/releases/latest">
-    <img src="https://img.shields.io/github/downloads/zmz125000/LocalViewer/latest/total?label=Latest%20Downloads&labelColor=27303D&color=0D1117&logo=github&logoColor=FFFFFF&style=flat" alt="Github Actions">
-  </a>
-  <a href="https://github.com/zmz125000/LocalViewer/releases">
-    <img src="https://img.shields.io/github/downloads/zmz125000/LocalViewer/total?label=Total%20Downloads&labelColor=27303D&color=0D1117&logo=github&logoColor=FFFFFF&style=flat" alt="LICENSE">
-  </a>
-</p>
+在手机上看漫画、读 TXT 和 PDF。轻点翻页区就能翻页，长按让书页自动前进。图片和小说分别记住阅读方式，切换书籍时不用重新调。
 
-<div align="center">
-  <h3>
-    <a href="#description">
-    Description
-    </a>
-    <span> | </span>
-    <a href="#download">
-    Download
-    </a>
-    <span> | </span>
-    <a href="#screenshot">
-    Screenshot
-    </a>
-    <span> | </span>
-    <a href="#thanks">
-    Thanks
-    </a>
-    <span> | </span>
-    <a href="#license">
-    License
-    </a>
-  </h3>
-</div>
+**1.14.17.1** · Android 12 及以上 · ARM64 · 34.1 MiB · 基于 [LocalViewer 1.14.17](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.17) 的社区分支
 
-# Description
+## 上手试试
 
-A High performance Android SMB/WebDAV image viewer/comic/pdf/ebook reader with network gallery folder support.  
+看长条漫画时，长按下一页区域，向左滑约 2 厘米后松手，画面就会连续滚动。觉得太快，向下拖右侧的半透明滑条，松手就能保持这个速度。想停下来仔细看，双击屏幕即可。
 
-it comes with a powerful comic reader with advanced image options like RAW, HDR, HLG, JXL, JXR, AVIF, WCG, slideshow, comic, cbz,    
+| 操作 | 图片与漫画 | 小说与 TXT |
+| --- | --- | --- |
+| 轻点翻页区 | 抬手翻页 | 抬手翻页 |
+| 长按翻页区 | 按上次选择自动阅读 | 恢复小说上次使用的方式 |
+| 长按后左滑约 2 厘米 | 连续滚动 | 按行滚动 |
+| 长按后右滑约 2 厘米 | 整页翻动 | 按页滚动 |
+| 向上或向下拖动 | 上滑加速，下滑减速 | 上滑加速，下滑减速 |
+| 自动阅读时双击 | 停止 | 停止 |
 
-and a customized video player featuring fast video thumbnails and HDR tone mapping,   
+- **快速翻页**　单击省去约 300 毫秒的双击等待。快速点按不会跳到相邻文件夹或压缩包，自动阅读在当前文件末尾停止。
+- **记忆模式与速度**　图片和小说各记一种模式，共用上次的速度。更换文件或重启应用后，下次长按才会开始。先上下调速会锁定方向，轻微横移不会切到另一种模式。
+- **随时调速**　长按后可直接上下滑，也可拖动右侧调速条。整页模式从约 60 秒一页到每秒 12 页，点 `1×` 回到每秒约 2 页。闲置 3 秒后调速条会收起，点边缘半圆展开。
+- **横屏与图片菜单**　横屏和双页也能用这套手势。双指缩放保留，点调速条下方的 `⋯` 打开当前图片菜单。图片或 PDF 长按出现放大镜时，在阅读设置里关闭「长按放大」即可使用长按连翻。
+- **小说目录**　从屏幕左缘中段向内滑，打开目录并定位当前章节。阅读进度记到章节内的位置。
+- **文件管理**　启用文件删除和回收站后，可在支持的本地文件、系统媒体库、SMB 和 WebDAV 文件菜单里选择「移到回收站」。网络操作取决于来源权限。
 
-and a ffmpeg music player with CUE sheet, seamless playback and USB DAC passthrough,
+## 同步的上游功能
 
-and cloud storage connectors ([alist](https://github.com/AlistGo/alist)/[OpenList](https://github.com/OpenListTeam/OpenList)) to mount your cloud drives in one place.   
+从图库顶部下拉可切换到音乐库，按艺术家、年份或专辑整理音乐。文件夹也可以切到「音乐」视图。上游还加入了 CUE、无缝播放、FFmpeg 视频解码和去隔行，并修复了 TXT 无缝滚动问题。此处提供 default 版，内置 AList 或 OpenList 引擎的版本由上游单独分发。
 
-Built on top of EhViewer, with a clean [Material Design 3](https://m3.material.io/blog/announcing-material-you) interface for daily use.  
+## 安装和更新
 
-Based on [EhViewer](https://github.com/FooIbar/EhViewer)   
-With [Material Design 3](https://m3.material.io/)  
-and [Dynamic Color](https://m3.material.io/styles/color/dynamic-color/overview) Support.  
+在 [Releases](https://github.com/liangcheng060126-spec/LocalViewer/releases/latest) 下载以 `.apk` 结尾的文件。包名为 `moe.tarsin.localviewer.debug`，可与上游正式版并存。已有同签名的本分支版本可直接覆盖升级。应用内更新检查仍参考上游，获取本分支的定制更新请看这里的 Releases。
 
-The desktop version of LocalViewer's HDR image converter is here.  
-https://github.com/zmz125000/JXRConverter
+## 从源码构建
 
-<a href="https://github.com/zmz125000/LocalViewer/releases">
-<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
-</a>
+`local-custom` 是本仓库的阅读增强分支，`main` 保留上游原版。[查看定制改动](https://github.com/liangcheng060126-spec/LocalViewer/compare/7f507dc8a1f616045fad9eb0f3771d9efa2a50ec...local-custom)
 
-![LocalViewer screenshot main page](https://github.com/zmz125000/LocalViewer-art/blob/master/screenshots-05.webp)
-![LocalViewer screenshot gallery reader](https://github.com/zmz125000/LocalViewer-art/blob/master/screenshots-02.webp)
-![LocalViewer SMB video player](https://github.com/zmz125000/LocalViewer-art/blob/master/Screenshots/Screenshot_12.webp)  
+Windows 需要 JDK 25、Android SDK Platform 37 和 Build Tools 37.0.0。设置 `JAVA_HOME`、`ANDROID_HOME` 后，在项目根目录运行下列命令。默认使用 Gradle Wrapper 9.8.0，也可用 `GRADLE_HOME` 指向本地 Gradle 9.8.0。
 
-RAW image samples from [rawsamples.ch](https://www.rawsamples.ch/index.php/en/canon).
-## Features
-* Webtoon gallery reader.
-* Local and network libraries for photo/video/comic/ebook.
-* Easy to use, just add your folders and done.
-* Window manager and folder tab, clean navigation flow between multiple sources.
-* Instant scanning and classification for media files in local and network folders.
-* One for all folder listing mode (Videos/Photos/Documents all with their own tags and filters).
-* Fully working on Meta Quest 3.
-* Fully functional media3 video player with custom HDR supports.
-* Media3 video player supports HDR to SDR tone mapping, easy to access folder and network playlist, next/prev video button and audio boost, with a compact and modern UI and full playback history.
-* Open or share files like a file manager.
-* Fine-tuned page loader, image prefetch with no OOM crashes.
-* Gallery folder covers and reading progress.
-* Native Android app (Kotlin + Jetpack Compose).
-* Material Design 3 Navigation bar.
-* Highly optimized network image loading, with high-quality rendering.
-* HDR, Wide Color Gamut and 16-bit color mode support.
-* Image info widget (dimensions, bit depth, color space, exif).
-* Instant local archive reading with mmap.
-* ZIP/RAR/CBZ/CBR/CBT/PDF/EPUB stream over network.
-* PDF/EPUB/MOBI/FB2/TXT/AZW3/Markdown Ebook support with text formatting.
-* JXL/JXR/JPG/PNG/AVIF/HEIC HDR support.
-* Music player, MP3, AAC, ALAC, Vorbis, Opus, FLAC, Ogg FLAC, WAV, AC3, WavPack, APE, TAK, MKA, MP1, MP2, raw DTS, PCM AIFF/AIFC, AU/SND, Wave64, RF64 recognition, WebA, M4B, AMR.
-* 16-bit RAW formats decoding with true HDR output.
-* RAW controls sliders for tone curve, HDR headroom, HDR brightness target.
-* RAW formats support dng/cr2/cr3/nef/nrw/arw/raf/orf/rw2/pef/srw/raw.
-* Batch convert JXL/JXR/RAW to JPEG, JPEG XL, AVIF in both SDR and HDR.
-* Compatible with Oppo/OnePlus ProXDR HEIC format.
-* Compatible with Apple HDR (HEIF, AVIF).
-* Nearest, Bilinear, B-Spline, Catmull-Rom, Mitchell-Netravali, Lanczos3 image scalers using GPU shader.
-* Open offline html website archive in your browser with built-in HTTP server.
-* Network folder playback for MPV/MX Player/VLC with subtitles and external autio track. 
-* Optimized Async TCP connection poll.
-* Fast smbj client with concurrent connections.
-* SMB signing JCE AESCMAC hardware acceleration.
-* Ktor OkHttp WebDAV client with HTTP/2 (default) and CIO HTTP/1.1 fallback.
-* High performance reader with network cache from EhViewer.
-* Reader double tap to open previous/next gallery.
-* Reader allow full size image decode.
-* Reader auto rotate image.
-* Reader comic dual pages mode.
-* E-Ink mode support (ported from [venera-next](https://github.com/cyrilpeng/venera-next)).
-* E-Ink 256-level grayscale dithering from [dither256.koplugin](https://github.com/4285f4/dither256.koplugin).
-* EasyTier support (ported from [moonlight-vplus](https://github.com/qiin2333/moonlight-vplus)).
-* TXT chapter support (ported from [txtautotoc](https://github.com/cchenhen/txtautotoc)).
+```powershell
+# 首次联网获取依赖
+.\build-local.ps1 -Online
 
-### Performance
-* The custom SMBJ and WebDAV clients achieve 1 Gbps network speeds over Wi-Fi 7, so after v1.11.x the image reader defaults to have image caching disabled.
-* Windows 11 JXR HDR screenshots can be displayed in fp16 hdr bitmaps, or transcode to Ultra HDR Jpeg.
-* The image loader was tweaked for preloading and decoding 100MB jpg hdr files over network without any OOM crashes, and smaller files should load instantly.
-* Accurate HDR presentation of RAW and JXR images (compared with DaVinci Resolve).
-
-# Download
-
-| Flavor      | Minimum Android Version | Features                       |
-|-------------|-------------------------|--------------------------------|
-| Default     | 12                      | Basic                          |
-| Default     | 14 (arm64-v8a, x86-64)  | HDR, GPU Shaders, RAW          |
-| EasyTier    | 12 (arm64-v8a)          | Basic, EasyTier                |
-| EasyTier    | 14 (arm64-v8a)          | HDR, GPU Shaders, RAW, EasyTier|
-| Alist       | 14 (arm64-v8a)          | EasyTier flavor, Cloud Storage |
-| OpenList    | 14 (arm64-v8a)          | EasyTier flavor, Cloud Storage |
-
-<a href="https://github.com/zmz125000/LocalViewer/releases">
-<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
-</a>
-
-# Screenshot
-
-![LocalViewer screenshot main page](https://github.com/zmz125000/LocalViewer-art/blob/master/screenshots-01.webp)
-![LocalViewer screenshot main](https://github.com/zmz125000/LocalViewer-art/blob/master/screenshots-04.webp)  
-![LocalViewer screenshot window manager](https://github.com/zmz125000/LocalViewer-art/blob/master/screenshots-03.webp)
-
-### To use WebDAV
-
-``openssl req -x509 -newkey rsa:4096 -keyout server.key -out server.crt -days 365 -nodes``  
-```.\rclone.exe serve webdav "D:\" --addr :8443 --cert .\server.crt --key .\server.key --read-only --user admin --pass password```
-
-### To use SMB3 encryption:
-`Get-SmbShare | Select-Object Name, EncryptData`  
-`Set-SmbShare -Name "Media" -EncryptData $true`   
-`Set-SmbServerConfiguration -RejectUnencryptedAccess $false -Force`
-
-```
-while ($true) {
-    Clear-Host
-    $config = Get-SmbServerConfiguration
-    $sessions = Get-SmbSession
-
-    Write-Host "--- SMB SERVER ENCRYPTION STATUS ---" -ForegroundColor Cyan
-    Write-Host "Global Server Encryption Enabled : $($config.EncryptData)"
-    Write-Host "Reject Unencrypted Access       : $($config.RejectUnencryptedAccess)"
-    Write-Host "Active Sessions                 : $(($sessions).Count)"
-    Write-Host "Timestamp                       : $(Get-Date -Format 'HH:mm:ss')"
-    Write-Host "------------------------------------`n"
-
-    if ($sessions) {
-        $sessions | Select-Object ClientComputerName, ClientUserName, Dialect, NumOpens | Format-Table -AutoSize
-    }
-
-    Start-Sleep -Seconds 1
-}
+# 缓存齐全后离线构建 ARM64 包
+.\build-local.ps1
 ```
 
-# Thanks
+脚本在构建前核对[预编译库清单](native-prebuilt.json)，复用匹配上游版本的原生库。默认任务为 `assembleDefaultLocalRelease`，产物在 `app/build/outputs/apk/default/localRelease/`。本机构建使用本机 Android 调试签名，签名不同的包无法互相覆盖。
 
-- [cchenhen](https://github.com/cchenhen) for txtautotoc.
-- [miaoxin2003](https://github.com/miaoxin2003) for improvements to PDF.
-- [WWSBB1](https://github.com/WWSBB1/LocalViewer) bugfixes.
-- [SKIV](https://github.com/SpecialKO/SKIV) for HDR tone mapper.
-- [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) for HDR tone mapper.
-- [alist](https://github.com/AlistGo/alist) for cloud storage connectors.
-- [OpenList](https://github.com/OpenListTeam/OpenList) for cloud storage connectors.
-- [johnneerdael/usbdac](https://github.com/johnneerdael/usbdac) for USB DAC implementation references.
-- [SACD Ripper](https://github.com/sacd-ripper/sacd-ripper) for SACD image format references.
+## 项目与许可
 
-**Libraries**
-
-- [Arrow](https://arrow-kt.io/)
-- [AOSP & AndroidX](https://source.android.com/)
-- [Kotlin & KotlinX](https://kotlinlang.org/)
-- [Material Icons](https://github.com/google/material-design-icons)
-- [Ktor](https://ktor.io/)
-- [Coil](https://coil-kt.github.io/coil/)
-- [Compose Destinations](https://composedestinations.rafaelcosta.xyz/)
-- [libarchive](https://www.libarchive.org/)
-- [libultrahdr](https://github.com/google/libultrahdr)
-- [EasyTier](https://github.com/EasyTier/Easytier)
-- [LibRaw](https://github.com/libraw/libraw)
-
-**App libraries**
-
-- [smbj](https://github.com/hierynomus/smbj) — SMB client
-- [ZXing](https://github.com/zxing/zxing) — QR codes
-- [Telephoto](https://github.com/saket/telephoto) — zoomable images
-- [MaterialKolor](https://github.com/jordond/materialkolor) — dynamic color
-- [Material Motion](https://github.com/fornewid/material-motion-compose) — transitions
-- [Compose Preference](https://github.com/zhanghai/ComposePreference) — settings UI
-- [AboutLibraries](https://github.com/mikepenz/AboutLibraries) — license screen
-- [moko-resources](https://github.com/icerockdev/moko-resources) — strings
-- [Reorderable](https://github.com/Calvin-LL/Reorderable) — drag-to-reorder lists
-- [xmlutil](https://github.com/pdvrieze/xmlutil) — XML
-- [kotlin-multiplatform-diff](https://github.com/petertrr/kotlin-multiplatform-diff) — text diff
-- [Splitties](https://github.com/LouisCAD/Splitties) and [Okio](https://square.github.io/okio/)
-
-**Native codecs**
-
-- [FFmpeg](https://ffmpeg.org/) for demuxing and audio and video decoding, including the libavcodec decoders for [TAK](https://github.com/FFmpeg/FFmpeg/blob/release/6.0/libavcodec/takdec.c), [Monkey’s Audio (APE)](https://github.com/FFmpeg/FFmpeg/blob/release/6.0/libavcodec/apedec.c) and [WavPack (WV)](https://github.com/FFmpeg/FFmpeg/blob/release/6.0/libavcodec/wavpack.c).
-- [libwebp](https://github.com/webmproject/libwebp)
-- [jxl-rs](https://github.com/libjxl/jxl-rs) for JPEG XL decoding
-- [libjxl](https://github.com/libjxl/libjxl) for JPEG XL encoding
-- [libavif](https://github.com/AOMediaCodec/libavif) and [dav1d](https://code.videolan.org/videolan/dav1d)
-- [libde265](https://github.com/strukturag/libde265) (PQ/HLG HEIF software decode)
-- [jpegxr](https://github.com/bvibber/jpegxr)
-- [OpenJPEG](https://github.com/uclouvain/openjpeg)
-- [XZ](https://github.com/tukaani-project/xz) and [Nettle](https://gitlab.com/gnutls/nettle)
-
-
-# License
-
-    Copyright 2014-2019 Hippo Seven
-    Copyright 2020-2022 NekoInverter
-    Copyright 2022-2023 Tarsin Norbin
-    Copyright 2023-2024 Foolbar
-
-    LocalViewer is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
-
-    LocalViewer is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License along with EhViewer. If not, see <https://www.gnu.org/licenses/>.
+感谢 [zmz125000/LocalViewer](https://github.com/zmz125000/LocalViewer) 和原项目贡献者。本分支沿用 [GPL-3.0-or-later](LICENSE)。参见[原项目说明与致谢](README.upstream.md)、[上游中文说明](docs/README/zh-cn.md)和[第三方声明](NOTICE)。

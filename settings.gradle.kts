@@ -36,7 +36,9 @@ android {
     compileSdk = 37
     minSdk = 31
     targetSdk = 37
-    ndkVersion = "29.0.14206865"
+    if (providers.gradleProperty("rebuildNative").map(String::toBoolean).getOrElse(false)) {
+        ndkVersion = "29.0.14206865"
+    }
     buildToolsVersion = "37.0.0"
 }
 

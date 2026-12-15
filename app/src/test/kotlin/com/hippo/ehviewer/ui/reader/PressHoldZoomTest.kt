@@ -19,11 +19,11 @@ class PressHoldZoomTest {
     }
 
     @Test
-    fun pressHoldZoomTimeoutUsesThirdOfLongPressTimeout() {
-        assertEquals(133L, pressHoldZoomTimeoutMillis(400L))
-        assertEquals(166L, pressHoldZoomTimeoutMillis(500L))
+    fun pressHoldZoomTimeoutAndPanMatchCurrentUpstreamGesture() {
+        assertEquals(160L, pressHoldZoomTimeoutMillis(400L))
+        assertEquals(200L, pressHoldZoomTimeoutMillis(500L))
         assertEquals(1L, pressHoldZoomTimeoutMillis(0L))
-        assertEquals(1.5f, PRESS_HOLD_PAN_MULTIPLIER, 0f)
+        assertEquals(2f, PRESS_HOLD_PAN_MULTIPLIER, 0f)
     }
 
     @Test

@@ -1,5 +1,8 @@
 package com.hippo.ehviewer.ui.screen
 
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Process
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.fadeIn
@@ -130,6 +133,10 @@ import com.hippo.ehviewer.library.localBrowseVirtual
 import com.hippo.ehviewer.library.materializeLocalEntries
 import com.hippo.ehviewer.library.mimeTypeForFileName
 import com.hippo.ehviewer.library.naturalCompare
+import com.ehviewer.core.files.toUri
+import com.hippo.ehviewer.library.isMediaStorePath
+import com.hippo.ehviewer.library.mediaStoreRelativeDir
+import com.hippo.ehviewer.library.tryConvertSafPathToMediaStore
 import com.hippo.ehviewer.library.resolveBrowsePath
 import com.hippo.ehviewer.library.resolveRelative
 import com.hippo.ehviewer.library.safFolderLabel
@@ -2733,6 +2740,34 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         com.hippo.ehviewer.library.localFolderRemovalPath(path.toString(), relative, stack.lastOrNull()?.zipInnerRel, gallery, browseZipAsDir),
     )
 
+    val grantedFolder = stack.lastOrNull()?.path?.toPath()
+    val mediaFolder = remember(grantedFolder) {
+        grantedFolder?.let { folder ->
+            runCatching {
+                val mediaPath = tryConvertSafPathToMediaStore(folder) ?: return@runCatching null
+                val flags = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                if (context.checkUriPermission(folder.toUri(), Process.myPid(), Process.myUid(), flags) == PackageManager.PERMISSION_GRANTED) {
+                    mediaPath
+                } else null
+            }.getOrNull()
+        }
+    }
+    fun localFileRemovalSource(path: okio.Path): TransferLocation {
+        val authorizedPath = if (path.isMediaStorePath() && grantedFolder != null && mediaFolder != null) {
+            val base = mediaFolder.mediaStoreRelativeDir().trim('/')
+            val file = path.mediaStoreRelativeDir().trim('/')
+            val relative = when {
+                base.isEmpty() && !file.startsWith("@volume-") -> file
+                base.isNotEmpty() && file.startsWith("$base/") -> file.removePrefix("$base/")
+                else -> ""
+            }
+            if (relative.isNotEmpty() && relative.split('/').none { it == "." || it == ".." }) {
+                grantedFolder.resolveRelative(relative)
+            } else path
+        } else path
+        return TransferLocation(ExplorerWindows.Kind.Local, 0L, authorizedPath.toString())
+    }
+
     fun dirOverflow(dir: BrowseEntry.Directory) = BrowseOverflowActions(
         kind = BrowseOverflowKind.Common,
         favorited = isDirFavorite(dir),
@@ -2893,6 +2928,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
             )
         },
         shortcut = localShortcut(relativeName, false, path.name),
+        removalSource = localFileRemovalSource(path),
         onUnsupported = { notSupportedAction() },
         recordOpen = { recordFileOpened(path) },
     ).selectable(
@@ -3007,7 +3043,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                 sizeBytes = sizeBytes,
                 lastModifiedMs = lastModifiedMs,
             ),
-        ).copy(recordOpen = { recordFileOpened(path) }).manualHideable(folderId, relativeName, manualHiddenKeys)
+        ).copy(removalSource = localFileRemovalSource(path), recordOpen = { recordFileOpened(path) }).manualHideable(folderId, relativeName, manualHiddenKeys)
     }
 
     Scaffold(

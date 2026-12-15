@@ -20,6 +20,11 @@ plugins {
 val supportedAbis = arrayOf("arm64-v8a", "x86_64", "armeabi-v7a")
 // Ship JPEG XL export by default; allow smaller builds with -PjxlEncoder=false.
 val jxlEncoderEnabled = providers.gradleProperty("jxlEncoder").map(String::toBoolean).getOrElse(true)
+// Daily Windows builds reuse the matching release JNI library. Native source
+// builds remain available with -PrebuildNative=true on a configured host.
+val rebuildNative = providers.gradleProperty("rebuildNative").map(String::toBoolean).getOrElse(false)
+val localAbis = providers.gradleProperty("localAbis").getOrElse("arm64-v8a").split(',')
+val isLocalRelease = gradle.startParameter.taskNames.any { it.contains("LocalRelease") }
 
 // GitHub release APKs: LocalViewer-<tag>-{default|easytier}-<abi>.apk
 // Product flavor stays "default"; channel identifies the installed build family.
@@ -32,11 +37,12 @@ val releaseChannel = if (
 }
 
 android {
+    if (rebuildNative) sourceSets.getByName("main").jniLibs.setSrcDirs(emptyList<String>())
     splits {
         abi {
             isEnable = true
             reset()
-            if (isRelease) {
+            if (isRelease && !isLocalRelease) {
                 // EasyTier release is arm64-only (matches GitHub asset naming).
                 if (releaseChannel == "easytier") {
                     include("arm64-v8a")
@@ -46,7 +52,7 @@ android {
                     isUniversalApk = true
                 }
             } else {
-                include("arm64-v8a", "x86_64")
+                include(*localAbis.toTypedArray())
             }
         }
     }
@@ -60,48 +66,53 @@ android {
         enableV4Signing = true
     }
 
-    val commitSha = providers.exec {
+    val sourceHasGit = rootProject.file(".git").exists()
+    val commitSha = if (sourceHasGit) providers.exec {
         commandLine = "git rev-parse --short=7 HEAD".split(' ')
-    }.standardOutput.asText.get().trim()
+    }.standardOutput.asText.get().trim() else "archive"
 
-    val commitTime = providers.exec {
+    val commitTime = if (sourceHasGit) providers.exec {
         commandLine = "git log -1 --format=%ct".split(' ')
-    }.standardOutput.asText.get().trim()
+    }.standardOutput.asText.get().trim() else "0"
 
-    val repoName = providers.exec {
+    val repoName = if (sourceHasGit) providers.exec {
         commandLine = "git remote get-url origin".split(' ')
     }.standardOutput.asText.get().trim().removePrefix("https://github.com/").removePrefix("git@github.com:")
-        .removeSuffix(".git")
+        .removeSuffix(".git") else "zmz125000/LocalViewer"
 
     val snapshot = !hasProperty("release")
 
     defaultConfig {
         applicationId = "moe.tarsin.localviewer"
-        versionCode = 38
+        versionCode = 51
         versionName = if (snapshot) {
-            "1.14.17-SNAPSHOT"
+            "1.14.17.1-SNAPSHOT"
         } else {
-            "1.14.17"
+            "1.14.17.1"
         }
         buildConfigField("boolean", "SNAPSHOT", "$snapshot")
         buildConfigField("boolean", "JXL_ENCODER_ENABLED", "$jxlEncoderEnabled")
-        externalNativeBuild {
-            cmake {
-                arguments += "-DEHVIEWER_JXL_ENCODER=${if (jxlEncoderEnabled) "ON" else "OFF"}"
+        if (rebuildNative) {
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DEHVIEWER_JXL_ENCODER=${if (jxlEncoderEnabled) "ON" else "OFF"}"
+                }
             }
         }
         buildConfigField("String", "RAW_VERSION_NAME", "\"$versionName\"")
+        // Local patch revisions track the same official release for update checks.
+        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.17\"")
         buildConfigField("String", "COMMIT_SHA", "\"$commitSha\"")
         buildConfigField("long", "COMMIT_TIME", commitTime)
         buildConfigField("String", "REPO_NAME", "\"$repoName\"")
         buildConfigField("String", "RELEASE_CHANNEL", "\"$releaseChannel\"")
         ndk {
-            if (isRelease) {
+            if (isRelease && !isLocalRelease) {
                 if (releaseChannel != "easytier") {
                     abiFilters.addAll(supportedAbis)
                 }
             }
-            debugSymbolLevel = "FULL"
+            if (rebuildNative) debugSymbolLevel = "FULL"
         }
     }
 
@@ -113,9 +124,11 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = File("src/main/cpp/CMakeLists.txt")
+    if (rebuildNative) {
+        externalNativeBuild {
+            cmake {
+                path = File("src/main/cpp/CMakeLists.txt")
+            }
         }
     }
 
@@ -129,6 +142,8 @@ android {
         }
         jniLibs {
             excludes += "**/libdatastore_shared_counter.so" // DataStore multi-process
+            // Release JNI libraries are already stripped; no NDK is required.
+            if (!rebuildNative) keepDebugSymbols += "**/*.so"
         }
         resources {
             // Required by Layout Inspector
@@ -175,6 +190,14 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+        }
+        create("localRelease") {
+            initWith(buildTypes.getByName("release"))
+            matchingFallbacks += listOf("release")
+            // Preserve the installed local app's identity and signing key.
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
         }
         create("benchmarkRelease") {
             initWith(buildTypes.getByName("release"))

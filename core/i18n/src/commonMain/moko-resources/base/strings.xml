@@ -1466,6 +1466,11 @@
     <string name="transfer_current">Current</string>
     <string name="transfer_current_not_folder">Open a writable folder.</string>
     <string name="transfer_same_destination">The destination is the source folder or would copy an item onto itself. Choose another folder.</string>
+    <string name="reader_auto_turn_scroll">Scroll mode</string>
+    <string name="reader_auto_turn_page">Page mode</string>
+    <string name="reader_auto_turn_expand">Expand speed control</string>
+    <string name="reader_auto_turn_line">By line</string>
+    <string name="reader_auto_turn_page_scroll">By page</string>
     <string name="image_conversion_tone_auto_curve">Auto tone curve</string>
     <string name="image_conversion_tone_shoulder">SDR shoulder</string>
     <string name="image_conversion_tone_shoulder_summary">Highlight compression starts at %1$d nits.</string>

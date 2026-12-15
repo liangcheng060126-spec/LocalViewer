@@ -17,12 +17,16 @@ import android.system.ErrnoException
 import android.system.Os
 import android.text.TextPaint
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +37,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +61,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -83,6 +89,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -102,6 +109,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -134,6 +142,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.lifecycleScope
 import com.ehviewer.core.i18n.R
 import com.ehviewer.core.ui.util.rememberSystemUiController
@@ -203,6 +212,9 @@ import com.hippo.ehviewer.ui.reader.TwoFingerDoubleTapAction
 import com.hippo.ehviewer.ui.reader.WEBTOON_HORIZONTAL_CACHE_FRACTION
 import com.hippo.ehviewer.ui.reader.applyPagerContentAlignment
 import com.hippo.ehviewer.ui.reader.doubleTapAction
+import com.hippo.ehviewer.ui.reader.ReaderAutoTurnHost
+import com.hippo.ehviewer.ui.reader.ReaderAutoTurnMode
+import androidx.compose.foundation.gestures.scrollBy
 import com.hippo.ehviewer.ui.reader.dualFirstPageIndex
 import com.hippo.ehviewer.ui.reader.dualLeftRight
 import com.hippo.ehviewer.ui.reader.dualPageActive
@@ -294,7 +306,9 @@ class PdfReaderActivity : AppCompatActivity() {
     private var streamToken: String? = null
     private var progressGid by mutableStateOf(0L)
     private var startPage by mutableStateOf(0)
+    private var startPageFraction by mutableFloatStateOf(0f)
     private var lastVisiblePage = 0
+    private var lastPageFraction = 0f
     private var openJob: Job? = null
     private var openGeneration = 0
     private var sourceArgs by mutableStateOf<ReaderScreenArgs?>(null)
@@ -311,8 +325,12 @@ class PdfReaderActivity : AppCompatActivity() {
                 imageLoader = imageLoader,
                 error = error,
                 startPage = startPage,
+                startPageFraction = startPageFraction,
                 progressGid = progressGid,
-                onPageChanged = { lastVisiblePage = it },
+                onPageChanged = { page, fraction ->
+                    lastVisiblePage = page
+                    lastPageFraction = fraction
+                },
                 onClose = {
                     // Leave the composed page up through the exit animation.
                     // onDestroy releases the session. Nulling doc here draws the
@@ -468,6 +486,13 @@ class PdfReaderActivity : AppCompatActivity() {
                 progressGid = nextGid
                 startPage = nextStart
                 lastVisiblePage = nextStart
+                startPageFraction = if ((model as? PdfDocumentModel.Vector)?.isEbook == true && nextGid != 0L) {
+                    val key = "$nextGid:$nextStart:"
+                    Settings.ebookPageScrollPositions.value.firstNotNullOfOrNull { row ->
+                        row.takeIf { it.startsWith(key) }?.removePrefix(key)?.toFloatOrNull()?.takeIf { it in 0f..1f }
+                    } ?: 0f
+                } else 0f
+                lastPageFraction = startPageFraction
                 sourceArgs = nextArgs
                 error = null
                 doc = model
@@ -533,6 +558,15 @@ class PdfReaderActivity : AppCompatActivity() {
         if (gid == 0L) return
         runBlocking {
             runCatching { EhDB.putReadProgress(gid, lastVisiblePage.coerceAtLeast(0)) }
+            if ((doc as? PdfDocumentModel.Vector)?.isEbook == true) {
+                runCatching {
+                    Settings.withMutableSnapshot { snapshot ->
+                        val pref = Settings.ebookPageScrollPositions
+                        val rows = snapshot[pref].filterNot { it.startsWith("$gid:") }.toSet()
+                        snapshot[pref] = if (lastPageFraction > 0f) rows + "$gid:$lastVisiblePage:$lastPageFraction" else rows
+                    }
+                }
+            }
         }
     }
 
@@ -1919,8 +1953,9 @@ private fun PdfReaderScreen(
     imageLoader: PageLoader?,
     error: String?,
     startPage: Int,
+    startPageFraction: Float,
     progressGid: Long,
-    onPageChanged: (Int) -> Unit,
+    onPageChanged: (Int, Float) -> Unit,
     onClose: () -> Unit,
     onHopSibling: (next: Boolean) -> Unit,
     onDirectImageChanged: () -> Unit,
@@ -1939,7 +1974,7 @@ private fun PdfReaderScreen(
     val networkPdf = sourceArgs is ReaderScreenArgs.SmbStreamArchive ||
         sourceArgs is ReaderScreenArgs.WebDavStreamArchive
     var photoGridOpen by remember { mutableStateOf(false) }
-    var contentsOpen by remember { mutableStateOf(false) }
+    var contentsOpen by remember(doc) { mutableStateOf(false) }
     val thumbGridState = rememberLazyGridState()
     var thumbAspect by remember(doc) { mutableStateOf<Float?>(null) }
     val contentsListState = rememberLazyListState()
@@ -2031,9 +2066,13 @@ private fun PdfReaderScreen(
             paragraphMode = ebookParaMode.coerceIn(0, 2),
         )
     }
-    val readingMode by Settings.readingMode.collectAsState {
+    val pressHoldZoomPreference by Settings.pressHoldZoom.collectAsState()
+    val preferredReadingMode by Settings.readingMode.collectAsState {
         ReadingModeType.fromPdfPreference(it)
     }
+    var ebookVerticalScroll by remember(doc) { mutableStateOf(isEbook && startPageFraction > 0f) }
+    var pendingLineAnchor by remember(doc) { mutableStateOf<Int?>(null) }
+    val readingMode = if (ebookVerticalScroll) ReadingModeType.WEBTOON else preferredReadingMode
     val seamlessScrolling by Settings.ebookSeamlessScrolling.collectAsState()
     val seamless = seamlessScrolling && !isLandscape && readingMode == ReadingModeType.WEBTOON
     val ebookPaint = remember(ebookFont, ebookTheme, appDarkTheme, seamless) {
@@ -2074,8 +2113,8 @@ private fun PdfReaderScreen(
     }
     val dualActive = dualPageActive(dualPagePref, isLandscape)
     val pagerDual = isPagerDual(dualActive, readingMode)
-    val webtoonHorizontal = isWebtoonHorizontalMode(effectiveWebtoonMode, isLandscape, readingMode)
-    val webtoonDual = isWebtoonDualMode(effectiveWebtoonMode, isLandscape, readingMode)
+    val webtoonHorizontal = !ebookVerticalScroll && isWebtoonHorizontalMode(effectiveWebtoonMode, isLandscape, readingMode)
+    val webtoonDual = !ebookVerticalScroll && isWebtoonDualMode(effectiveWebtoonMode, isLandscape, readingMode)
     val dualSpreadActive = pagerDual || webtoonDual
     var measuredViewerAspect by remember { mutableFloatStateOf(0f) }
     var measuredViewerWidthDp by remember { mutableFloatStateOf(0f) }
@@ -2110,6 +2149,7 @@ private fun PdfReaderScreen(
         ebookPageAspect,
         halfWidth = ebookHalfPage,
     )
+    val displayedPageWidthPx = with(LocalDensity.current) { displayedPageWidthDp.dp.toPx() }
     val pagedEbookLayout = remember(ebookLayout, ebookPageAspect, displayedPageWidthDp, ebookFontSize) {
         ebookLayout.copy(
             pageAspect = ebookPageAspect,
@@ -2318,18 +2358,35 @@ private fun PdfReaderScreen(
         }
     }
     var anchorPage by remember { mutableIntStateOf(initial) }
-    suspend fun jumpToPdfPage(index: Int) {
+    fun openContents() {
+        appbarVisible = false
+        contentsOpen = true
+    }
+    PredictiveBackHandler(enabled = isEbook && doc != null) { events ->
+        var leftSwipe = false
+        events.collect { leftSwipe = leftSwipe || it.swipeEdge == BackEventCompat.EDGE_LEFT }
+        when {
+            contentsOpen -> contentsOpen = false
+            leftSwipe -> openContents()
+            else -> onClose()
+        }
+    }
+    suspend fun jumpToPdfPage(index: Int, animate: Boolean = false, fraction: Float = 0f) {
         val n = imageLoader?.size ?: (doc?.pageCount ?: 0)
         val target = index.coerceIn(0, (n - 1).coerceAtLeast(0))
         anchorPage = target
         if (isWebtoon) {
             val slot = if (webtoonDual) dualSpreadIndex(target, landscapeCover) else target
-            listState.scrollToItem(slot)
+            if (animate) listState.animateScrollToItem(slot) else listState.scrollToItem(slot)
+            if (fraction > 0f) {
+                val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == slot }
+                if (item != null) listState.scrollToItem(slot, (item.size * fraction).roundToInt())
+            }
         } else {
             val slot = if (pagerDual) dualSpreadIndex(target, landscapeCover) else target
-            pagerState.scrollToPage(slot)
+            if (animate) pagerState.animateScrollToPage(slot) else pagerState.scrollToPage(slot)
         }
-        onPageChanged(target)
+        onPageChanged(target, fraction)
     }
     suspend fun stepPdfPage(forward: Boolean) {
         when {
@@ -2347,17 +2404,19 @@ private fun PdfReaderScreen(
         jumpToPdfPage(startPage)
     }
     val currentPageRef = rememberUpdatedState(currentPage)
+    var pendingStartFraction by remember(doc) { mutableFloatStateOf(startPageFraction) }
     LaunchedEffect(doc, pagedEbookLayout, ebookPaint) {
         val vector = doc as? PdfDocumentModel.Vector ?: return@LaunchedEffect
         val session = vector.session as? EbookSession ?: return@LaunchedEffect
-        val anchor = session.anchorAt((currentPageRef.value - 1).coerceAtLeast(0))
+        val restoreFraction = pendingStartFraction
+        val anchor = session.anchorAt(if (restoreFraction > 0f) startPage else (currentPageRef.value - 1).coerceAtLeast(0))
         val remapped = withContext(Dispatchers.IO) {
             session.applyPaint(ebookPaint)
             session.applyLayout(pagedEbookLayout)
         }
         vector.chapters = session.toc
         ebookStyleGen = session.styleGeneration
-        if (remapped) {
+        if (remapped || restoreFraction > 0f) {
             val target = session.pageIndexFor(anchor)
             val needed = session.pageCount.coerceAtLeast(1)
             val slots = if (dualSpreadActive) {
@@ -2371,7 +2430,8 @@ private fun PdfReaderScreen(
             } else {
                 snapshotFlow { pagerState.pageCount }.first { it >= slots }
             }
-            jumpToPdfPage(target)
+            jumpToPdfPage(target, fraction = restoreFraction)
+            pendingStartFraction = 0f
         }
     }
     var layoutReady by remember { mutableStateOf(false) }
@@ -2381,20 +2441,30 @@ private fun PdfReaderScreen(
             return@LaunchedEffect
         }
         if (pageCount <= 0) return@LaunchedEffect
-        jumpToPdfPage(anchorPage)
+        jumpToPdfPage(pendingLineAnchor ?: anchorPage)
+        pendingLineAnchor = null
     }
-    LaunchedEffect(doc, readingMode, pagerDual, webtoonDual, landscapeCover) {
+    LaunchedEffect(doc, readingMode, pagerDual, webtoonDual, landscapeCover, webtoonHorizontal) {
         if (doc == null) return@LaunchedEffect
-        snapshotFlow { realPageIndex() }
+        snapshotFlow {
+            if (isEbook && isWebtoon && !webtoonHorizontal) {
+                val index = listState.firstVisibleItemIndex
+                val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                val fraction = if (item == null || item.size <= 0) 0f else listState.firstVisibleItemScrollOffset.toFloat() / item.size
+                index to fraction.coerceIn(0f, 1f)
+            } else realPageIndex() to 0f
+        }
             .distinctUntilChanged()
-            .collect {
-                anchorPage = it
-                onPageChanged(it)
+            .collect { (page, fraction) ->
+                if (pendingLineAnchor == null && pendingStartFraction == 0f) {
+                    anchorPage = page
+                    onPageChanged(page, fraction)
+                }
             }
     }
     LaunchedEffect(progressGid, doc, readingMode, pagerDual, webtoonDual, landscapeCover) {
         if (progressGid == 0L || doc == null) return@LaunchedEffect
-        snapshotFlow { realPageIndex() }
+        snapshotFlow { anchorPage }
             .distinctUntilChanged()
             .debounce(1_000)
             .collect { page ->
@@ -2453,431 +2523,489 @@ private fun PdfReaderScreen(
                 }
             }
             else -> key(progressGid, sourceArgs) {
-                var viewportBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .readerTwoFingerDoubleTap(
-                            action = twoFingerDoubleTapAction,
-                            isDocument = true,
-                            onGoToFirstPage = { scope.launch { jumpToPdfPage(0) } },
-                        )
-                        .onGloballyPositioned { viewportBoundsInRoot = it.boundsInRoot() },
-                ) {
-                    val widthPx = with(LocalDensity.current) { maxWidth.roundToPx() }
-                    val zoomableState = rememberZoomableState(zoomSpec = PdfZoomSpec)
-                    val zoomedIn = (zoomableState.zoomFraction ?: 0f) > 0.01f
-                    val gestures = if (zoomedIn) {
-                        EnabledZoomGestures.ZoomAndPan
+                ReaderAutoTurnHost(
+                    enabled = isEbook || pressHoldZoomPreference <= 0,
+                    modifier = if (isEbook && !contentsOpen) {
+                        Modifier.fillMaxSize().ebookContentsSwipe { openContents() }
                     } else {
-                        EnabledZoomGestures(zoom = true, pan = false)
-                    }
-                    val liveZoom by remember {
-                        derivedStateOf {
-                            val t = zoomableState.contentTransformation
-                            if (!t.isSpecified) 1f else t.scale.scaleX.coerceAtLeast(1f)
+                        Modifier.fillMaxSize()
+                    },
+                    allowModeSwitch = isEbook,
+                    defaultMode = if (isWebtoon && (!isEbook || !webtoonHorizontal)) ReaderAutoTurnMode.Scroll else ReaderAutoTurnMode.Page,
+                    lineScroll = isEbook,
+                    modePreference = if (isEbook) Settings.ebookAutoTurnMode else null,
+                    stopPlayback = contentsOpen,
+                    onModeChosen = { mode ->
+                        if (isEbook && mode == ReaderAutoTurnMode.Scroll && (!isWebtoon || webtoonHorizontal)) {
+                            pendingLineAnchor = realPageIndex()
+                            ebookVerticalScroll = true
                         }
-                    }
-                    var renderZoom by remember { mutableFloatStateOf(1f) }
-                    LaunchedEffect(zoomableState) {
-                        snapshotFlow { liveZoom }
-                            .debounce(120)
-                            .distinctUntilChanged { a, b -> abs(a - b) < 0.08f }
-                            .collect { renderZoom = it }
-                    }
-                    var settledViewportTick by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(zoomableState, listState, isWebtoon) {
-                        if (!isWebtoon) return@LaunchedEffect
-                        snapshotFlow {
-                            val t = zoomableState.contentTransformation
-                            val scale = if (!t.isSpecified) 1f else t.scale.scaleX.coerceAtLeast(1f)
-                            if (scale <= ZOOM_RERENDER_THRESHOLD && renderZoom <= ZOOM_RERENDER_THRESHOLD) {
-                                0L
-                            } else {
-                                val offset = if (!t.isSpecified) Offset.Zero else t.offset
-                                val qx = (offset.x / 8f).roundToInt().toLong()
-                                val qy = (offset.y / 8f).roundToInt().toLong()
-                                val qScale = (scale * 100f).roundToInt().toLong()
-                                val scroll = listState.firstVisibleItemIndex.toLong() * 100_000L +
-                                    (listState.firstVisibleItemScrollOffset / 8).toLong()
-                                (qScale shl 48) xor (qx shl 32) xor (qy shl 16) xor scroll
+                    },
+                    forwardAt = { point ->
+                        when (navigator.getAction(point)) {
+                            NavigationRegion.PREV -> false
+                            NavigationRegion.LEFT -> tapRtl
+                            NavigationRegion.RIGHT -> !tapRtl
+                            else -> true
+                        }
+                    },
+                    onTurn = { forward ->
+                        val step = if (forward) 1 else -1
+                        if (isWebtoon) {
+                            val index = listState.firstVisibleItemIndex
+                            val offset = listState.firstVisibleItemScrollOffset
+                            val target = index + step
+                            if (target in 0 until listState.layoutInfo.totalItemsCount) {
+                                listState.scrollToItem(target)
+                                listState.firstVisibleItemIndex != index || listState.firstVisibleItemScrollOffset != offset
+                            } else false
+                        } else {
+                            val target = pagerState.currentPage + step
+                            if (target in 0 until pagerState.pageCount) {
+                                pagerState.scrollToPage(target)
+                                true
+                            } else false
+                        }
+                    },
+                    onContinuousScroll = if (!isWebtoon && !isEbook) null else scroll@{ forward, rate, dt ->
+                        if (isEbook && (pendingLineAnchor != null || !isWebtoon || webtoonHorizontal)) return@scroll true
+                        val canScroll = if (forward) listState.canScrollForward else listState.canScrollBackward
+                        if (canScroll) {
+                            val viewport = listState.layoutInfo.viewportSize
+                            val distanceUnit = if (isEbook) {
+                                displayedPageWidthPx * pagedEbookLayout.fontFraction * pagedEbookLayout.lineHeightEm
+                            } else (if (webtoonHorizontal) viewport.width else viewport.height) * 0.9f
+                            listState.scrollBy(distanceUnit * rate * dt * if (forward) 1f else -1f)
+                        }
+                        canScroll
+                    },
+                ) {
+                    var viewportBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .readerTwoFingerDoubleTap(
+                                action = twoFingerDoubleTapAction,
+                                isDocument = true,
+                                onGoToFirstPage = { scope.launch { jumpToPdfPage(0) } },
+                            )
+                            .onGloballyPositioned { viewportBoundsInRoot = it.boundsInRoot() },
+                    ) {
+                        val widthPx = with(LocalDensity.current) { maxWidth.roundToPx() }
+                        val zoomableState = rememberZoomableState(zoomSpec = PdfZoomSpec)
+                        val zoomedIn = (zoomableState.zoomFraction ?: 0f) > 0.01f
+                        val gestures = if (zoomedIn) {
+                            EnabledZoomGestures.ZoomAndPan
+                        } else {
+                            EnabledZoomGestures(zoom = true, pan = false)
+                        }
+                        val liveZoom by remember {
+                            derivedStateOf {
+                                val t = zoomableState.contentTransformation
+                                if (!t.isSpecified) 1f else t.scale.scaleX.coerceAtLeast(1f)
                             }
                         }
-                            .distinctUntilChanged()
-                            .debounce(120)
-                            .collect {
-                                settledViewportTick++
+                        var renderZoom by remember { mutableFloatStateOf(1f) }
+                        LaunchedEffect(zoomableState) {
+                            snapshotFlow { liveZoom }
+                                .debounce(120)
+                                .distinctUntilChanged { a, b -> abs(a - b) < 0.08f }
+                                .collect { renderZoom = it }
+                        }
+                        var settledViewportTick by remember { mutableIntStateOf(0) }
+                        LaunchedEffect(zoomableState, listState, isWebtoon) {
+                            if (!isWebtoon) return@LaunchedEffect
+                            snapshotFlow {
+                                val t = zoomableState.contentTransformation
+                                val scale = if (!t.isSpecified) 1f else t.scale.scaleX.coerceAtLeast(1f)
+                                if (scale <= ZOOM_RERENDER_THRESHOLD && renderZoom <= ZOOM_RERENDER_THRESHOLD) {
+                                    0L
+                                } else {
+                                    val offset = if (!t.isSpecified) Offset.Zero else t.offset
+                                    val qx = (offset.x / 8f).roundToInt().toLong()
+                                    val qy = (offset.y / 8f).roundToInt().toLong()
+                                    val qScale = (scale * 100f).roundToInt().toLong()
+                                    val scroll = listState.firstVisibleItemIndex.toLong() * 100_000L +
+                                        (listState.firstVisibleItemScrollOffset / 8).toLong()
+                                    (qScale shl 48) xor (qx shl 32) xor (qy shl 16) xor scroll
+                                }
                             }
-                    }
-                    val heightPx = with(LocalDensity.current) { maxHeight.roundToPx() }.coerceAtLeast(1)
-                    if (isEbook && widthPx > 0) {
-                        val next = widthPx.toFloat() / heightPx.toFloat()
-                        val widthDp = maxWidth.value
-                        val heightDp = maxHeight.value
-                        SideEffect {
-                            if (abs(measuredViewerWidthDp - widthDp) > 1f) measuredViewerWidthDp = widthDp
-                            if (abs(measuredViewerHeightDp - heightDp) > 1f) measuredViewerHeightDp = heightDp
-                            if (measuredAtScreenWidthDp != screenWidthDp) measuredAtScreenWidthDp = screenWidthDp
-                            if (measuredAtScreenHeightDp != screenHeightDp) measuredAtScreenHeightDp = screenHeightDp
-                            if (singlePageEbook && abs(measuredViewerAspect - next) > 0.02f) {
-                                measuredViewerAspect = next
+                                .distinctUntilChanged()
+                                .debounce(120)
+                                .collect {
+                                    settledViewportTick++
+                                }
+                        }
+                        val heightPx = with(LocalDensity.current) { maxHeight.roundToPx() }.coerceAtLeast(1)
+                        if (isEbook && widthPx > 0) {
+                            val next = widthPx.toFloat() / heightPx.toFloat()
+                            val widthDp = maxWidth.value
+                            val heightDp = maxHeight.value
+                            SideEffect {
+                                if (abs(measuredViewerWidthDp - widthDp) > 1f) measuredViewerWidthDp = widthDp
+                                if (abs(measuredViewerHeightDp - heightDp) > 1f) measuredViewerHeightDp = heightDp
+                                if (measuredAtScreenWidthDp != screenWidthDp) measuredAtScreenWidthDp = screenWidthDp
+                                if (measuredAtScreenHeightDp != screenHeightDp) measuredAtScreenHeightDp = screenHeightDp
+                                if (singlePageEbook && abs(measuredViewerAspect - next) > 0.02f) {
+                                    measuredViewerAspect = next
+                                }
                             }
                         }
-                    }
-                    // Contain the page. Single-page text uses the viewer aspect so Fit
-                    // fills the screen; webtoon stays an A-series sheet.
-                    val ebookScaleType = 1
-                    val vectorScaleType = if (isEbook) ebookScaleType else scaleType
-                    var appliedScale by remember { mutableIntStateOf(scaleType) }
-                    LaunchedEffect(scaleType) {
-                        if (appliedScale == scaleType) return@LaunchedEffect
-                        appliedScale = scaleType
-                        zoomableState.resetZoom()
-                    }
-                    var multiTouch by remember { mutableStateOf(false) }
-                    val webtoonPressHoldZoom = rememberPressHoldZoom(zoomableState)
-                    val viewerModifier = Modifier
-                        .fillMaxSize()
-                        .onSizeChanged { size ->
-                            if (size != viewportPx) viewportPx = size
+                        // Contain the page. Single-page text uses the viewer aspect so Fit
+                        // fills the screen; webtoon stays an A-series sheet.
+                        val ebookScaleType = 1
+                        val vectorScaleType = if (isEbook) ebookScaleType else scaleType
+                        var appliedScale by remember { mutableIntStateOf(scaleType) }
+                        LaunchedEffect(scaleType) {
+                            if (appliedScale == scaleType) return@LaunchedEffect
+                            appliedScale = scaleType
+                            zoomableState.resetZoom()
                         }
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    multiTouch = event.changes.count { it.pressed } >= 2
-                                    if (event.changes.any { it.changedToDown() }) {
-                                        val hide = chromeVisible
-                                        suppressPageClick = hide
-                                        if (hide) appbarVisible = false
+                        var multiTouch by remember { mutableStateOf(false) }
+                        val webtoonPressHoldZoom = rememberPressHoldZoom(zoomableState, allowHoldZoom = !isEbook)
+                        val viewerModifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { size ->
+                                if (size != viewportPx) viewportPx = size
+                            }
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        multiTouch = event.changes.count { it.pressed } >= 2
+                                        if (event.changes.any { it.changedToDown() }) {
+                                            val hide = chromeVisible
+                                            suppressPageClick = hide
+                                            if (hide) appbarVisible = false
+                                        }
                                     }
                                 }
                             }
-                        }
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                waitForUpOrCancellation()
-                                showNavigationOverlay = false
-                            }
-                        }
-                        .thenIf(isWebtoon) {
-                            then(webtoonPressHoldZoom.releaseModifier)
-                                .zoomable(
-                                    state = zoomableState,
-                                    gestures = gestures,
-                                    onClick = { offset ->
-                                        val w = viewportPx.width.takeIf { it > 0 }
-                                            ?: listState.layoutInfo.viewportSize.width
-                                        val h = viewportPx.height.takeIf { it > 0 }
-                                            ?: listState.layoutInfo.viewportSize.height
-                                        if (w <= 0 || h <= 0) return@zoomable
-                                        when (navigator.getAction(Offset(offset.x / w, offset.y / h))) {
-                                            NavigationRegion.MENU -> {
-                                                if (!suppressPageClick) appbarVisible = !appbarVisible
-                                            }
-                                            NavigationRegion.NEXT -> {
-                                                scope.launch { stepPdfPage(forward = true) }
-                                            }
-                                            NavigationRegion.PREV -> {
-                                                scope.launch { stepPdfPage(forward = false) }
-                                            }
-                                            NavigationRegion.RIGHT -> {
-                                                scope.launch { stepPdfPage(forward = !tapRtl) }
-                                            }
-                                            NavigationRegion.LEFT -> {
-                                                scope.launch { stepPdfPage(forward = tapRtl) }
-                                            }
-                                        }
-                                    },
-                                    onLongClick = webtoonPressHoldZoom.onLongClick,
-                                    onDoubleClick = doubleTap,
-                                )
-                        }
-                        .then(
-                            if (isWebtoon) {
-                                Modifier.readerMouseWheelList(listState)
-                            } else {
-                                Modifier.readerMouseWheelPages { forward -> stepPdfPage(forward) }
-                            },
-                        )
-                    val sidePadding = with(LocalDensity.current) {
-                        val edge = if (webtoonHorizontal) heightPx else widthPx
-                        (edge * Settings.webtoonSidePadding.value / 100f).toDp()
-                    }
-                    val pageGap = if (readingMode == ReadingModeType.CONTINUOUS_VERTICAL) 15.dp else 0.dp
-                    var dualZoom by remember { mutableFloatStateOf(1f) }
-                    val pageClick: (Offset) -> Unit = { offset ->
-                        val w = viewportPx.width.takeIf { it > 0 } ?: widthPx
-                        val h = viewportPx.height.takeIf { it > 0 } ?: heightPx
-                        if (w > 0 && h > 0) {
-                            when (navigator.getAction(Offset(offset.x / w, offset.y / h))) {
-                                NavigationRegion.MENU -> {
-                                    if (!suppressPageClick) appbarVisible = !appbarVisible
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    waitForUpOrCancellation()
+                                    showNavigationOverlay = false
                                 }
-                                NavigationRegion.NEXT -> scope.launch { stepPdfPage(forward = true) }
-                                NavigationRegion.PREV -> scope.launch { stepPdfPage(forward = false) }
-                                NavigationRegion.RIGHT -> scope.launch { stepPdfPage(forward = !tapRtl) }
-                                NavigationRegion.LEFT -> scope.launch { stepPdfPage(forward = tapRtl) }
+                            }
+                            .thenIf(isWebtoon) {
+                                then(webtoonPressHoldZoom.releaseModifier)
+                                    .zoomable(
+                                        state = zoomableState,
+                                        gestures = gestures,
+                                        onClick = { offset ->
+                                            val w = viewportPx.width.takeIf { it > 0 }
+                                                ?: listState.layoutInfo.viewportSize.width
+                                            val h = viewportPx.height.takeIf { it > 0 }
+                                                ?: listState.layoutInfo.viewportSize.height
+                                            if (w <= 0 || h <= 0) return@zoomable
+                                            when (navigator.getAction(Offset(offset.x / w, offset.y / h))) {
+                                                NavigationRegion.MENU -> {
+                                                    if (!suppressPageClick) appbarVisible = !appbarVisible
+                                                }
+                                                NavigationRegion.NEXT -> {
+                                                    scope.launch { stepPdfPage(forward = true) }
+                                                }
+                                                NavigationRegion.PREV -> {
+                                                    scope.launch { stepPdfPage(forward = false) }
+                                                }
+                                                NavigationRegion.RIGHT -> {
+                                                    scope.launch { stepPdfPage(forward = !tapRtl) }
+                                                }
+                                                NavigationRegion.LEFT -> {
+                                                    scope.launch { stepPdfPage(forward = tapRtl) }
+                                                }
+                                            }
+                                        },
+                                        onLongClick = null,
+                                        onDoubleClick = null,
+                                    )
+                            }
+                            .then(
+                                if (isWebtoon) {
+                                    Modifier.readerMouseWheelList(listState)
+                                } else {
+                                    Modifier.readerMouseWheelPages { forward -> stepPdfPage(forward) }
+                                },
+                            )
+                        val sidePadding = with(LocalDensity.current) {
+                            val edge = if (webtoonHorizontal) heightPx else widthPx
+                            (edge * Settings.webtoonSidePadding.value / 100f).toDp()
+                        }
+                        val pageGap = if (readingMode == ReadingModeType.CONTINUOUS_VERTICAL) 15.dp else 0.dp
+                        var dualZoom by remember { mutableFloatStateOf(1f) }
+                        val pageClick: (Offset) -> Unit = { offset ->
+                            val w = viewportPx.width.takeIf { it > 0 } ?: widthPx
+                            val h = viewportPx.height.takeIf { it > 0 } ?: heightPx
+                            if (w > 0 && h > 0) {
+                                when (navigator.getAction(Offset(offset.x / w, offset.y / h))) {
+                                    NavigationRegion.MENU -> {
+                                        if (!suppressPageClick) appbarVisible = !appbarVisible
+                                    }
+                                    NavigationRegion.NEXT -> scope.launch { stepPdfPage(forward = true) }
+                                    NavigationRegion.PREV -> scope.launch { stepPdfPage(forward = false) }
+                                    NavigationRegion.RIGHT -> scope.launch { stepPdfPage(forward = !tapRtl) }
+                                    NavigationRegion.LEFT -> scope.launch { stepPdfPage(forward = tapRtl) }
+                                }
                             }
                         }
-                    }
-                    val pageAt: @Composable (Int, PdfPageBox, Int, Int) -> Unit =
-                        { index, box, cellW, cellH ->
-                            val viewport = Size(cellW.toFloat(), cellH.toFloat())
-                            when {
-                                imageLoader != null && box == PdfPageBox.Single -> {
-                                    val page = imageLoader.pages.getOrNull(index)
-                                    if (page != null) {
-                                        PdfSingleImagePage(
-                                            page = page,
-                                            pageLoader = imageLoader,
+                        val pageAt: @Composable (Int, PdfPageBox, Int, Int) -> Unit =
+                            { index, box, cellW, cellH ->
+                                val viewport = Size(cellW.toFloat(), cellH.toFloat())
+                                when {
+                                    imageLoader != null && box == PdfPageBox.Single -> {
+                                        val page = imageLoader.pages.getOrNull(index)
+                                        if (page != null) {
+                                            PdfSingleImagePage(
+                                                page = page,
+                                                pageLoader = imageLoader,
+                                                viewWidthPx = cellW,
+                                                viewHeightPx = cellH,
+                                                scaleType = scaleType,
+                                                isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
+                                                isVertical = readingMode == ReadingModeType.VERTICAL,
+                                                onClick = pageClick,
+                                                onDoubleClick = doubleTap,
+                                            )
+                                        }
+                                    }
+                                    imageLoader != null -> {
+                                        val page = imageLoader.pages.getOrNull(index)
+                                        if (page != null) {
+                                            val scale = when (box) {
+                                                PdfPageBox.Strip -> ContentScale.FillHeight
+                                                PdfPageBox.Webtoon -> ContentScale.FillWidth
+                                                PdfPageBox.Cell -> ContentScale.Fit
+                                                PdfPageBox.Single -> ContentScale.fromPreferences(
+                                                    scaleType,
+                                                    Size(page.layoutAspect.coerceAtLeast(0.01f), 1f),
+                                                    viewport,
+                                                )
+                                            }
+                                            PagerItem(
+                                                page = page,
+                                                pageLoader = imageLoader,
+                                                contentScale = scale,
+                                                viewportSize = viewport,
+                                                allowDisplayScaler = false,
+                                                allowGrayscaleDithering = false,
+                                                horizontalStrip = box == PdfPageBox.Strip,
+                                                modifier = if (box == PdfPageBox.Strip) {
+                                                    Modifier.fillMaxHeight()
+                                                } else {
+                                                    Modifier.fillMaxSize()
+                                                },
+                                            )
+                                        }
+                                    }
+                                    doc is PdfDocumentModel.Vector -> if (box == PdfPageBox.Single) {
+                                        PdfSingleVectorPage(
+                                            session = doc.session,
+                                            index = index,
                                             viewWidthPx = cellW,
                                             viewHeightPx = cellH,
-                                            scaleType = scaleType,
+                                            scaleType = vectorScaleType,
                                             isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
                                             isVertical = readingMode == ReadingModeType.VERTICAL,
-                                            onClick = pageClick,
                                             onDoubleClick = doubleTap,
+                                            onClick = pageClick,
+                                            styleGeneration = ebookStyleGen,
+                                            containPage = isEbook,
+                                            cropBorders = pdfCropBorders,
                                         )
-                                    }
-                                }
-                                imageLoader != null -> {
-                                    val page = imageLoader.pages.getOrNull(index)
-                                    if (page != null) {
-                                        val scale = when (box) {
-                                            PdfPageBox.Strip -> ContentScale.FillHeight
-                                            PdfPageBox.Webtoon -> ContentScale.FillWidth
-                                            PdfPageBox.Cell -> ContentScale.Fit
-                                            PdfPageBox.Single -> ContentScale.fromPreferences(
-                                                scaleType,
-                                                Size(page.layoutAspect.coerceAtLeast(0.01f), 1f),
-                                                viewport,
-                                            )
-                                        }
-                                        PagerItem(
-                                            page = page,
-                                            pageLoader = imageLoader,
-                                            contentScale = scale,
-                                            viewportSize = viewport,
-                                            allowDisplayScaler = false,
-                                            allowGrayscaleDithering = false,
-                                            horizontalStrip = box == PdfPageBox.Strip,
-                                            modifier = if (box == PdfPageBox.Strip) {
-                                                Modifier.fillMaxHeight()
+                                    } else {
+                                        PdfVectorPage(
+                                            session = doc.session,
+                                            index = index,
+                                            zoom = if (isWebtoon) renderZoom else dualZoom,
+                                            viewWidthPx = cellW,
+                                            viewHeightPx = cellH,
+                                            box = box,
+                                            scaleType = if (box == PdfPageBox.Cell || isEbook) {
+                                                ebookScaleType
                                             } else {
-                                                Modifier.fillMaxSize()
+                                                scaleType
                                             },
+                                            styleGeneration = ebookStyleGen,
+                                            containPage = isEbook,
+                                            cropBorders = pdfCropBorders,
+                                            viewportZoomOnly = isWebtoon,
+                                            viewportBoundsInRoot = viewportBoundsInRoot,
+                                            settledViewportTick = settledViewportTick,
                                         )
                                     }
-                                }
-                                doc is PdfDocumentModel.Vector -> if (box == PdfPageBox.Single) {
-                                    PdfSingleVectorPage(
-                                        session = doc.session,
-                                        index = index,
-                                        viewWidthPx = cellW,
-                                        viewHeightPx = cellH,
-                                        scaleType = vectorScaleType,
-                                        isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
-                                        isVertical = readingMode == ReadingModeType.VERTICAL,
-                                        onDoubleClick = doubleTap,
-                                        onClick = pageClick,
-                                        styleGeneration = ebookStyleGen,
-                                        containPage = isEbook,
-                                        cropBorders = pdfCropBorders,
-                                    )
-                                } else {
-                                    PdfVectorPage(
-                                        session = doc.session,
-                                        index = index,
-                                        zoom = if (isWebtoon) renderZoom else dualZoom,
-                                        viewWidthPx = cellW,
-                                        viewHeightPx = cellH,
-                                        box = box,
-                                        scaleType = if (box == PdfPageBox.Cell || isEbook) {
-                                            ebookScaleType
-                                        } else {
-                                            scaleType
-                                        },
-                                        styleGeneration = ebookStyleGen,
-                                        containPage = isEbook,
-                                        cropBorders = pdfCropBorders,
-                                        viewportZoomOnly = isWebtoon,
-                                        viewportBoundsInRoot = viewportBoundsInRoot,
-                                        settledViewportTick = settledViewportTick,
-                                    )
                                 }
                             }
-                        }
-                    if (isWebtoon) {
-                        readerDrawScaleProvider(zoomableState) {
-                            key(webtoonHorizontal, webtoonRtl, webtoonDual, landscapeCover) {
-                                if (webtoonHorizontal) {
-                                    LazyRow(
-                                        state = listState,
-                                        reverseLayout = webtoonRtl,
-                                        userScrollEnabled = !multiTouch,
-                                        contentPadding = PaddingValues(vertical = sidePadding),
-                                        horizontalArrangement = Arrangement.spacedBy(pageGap),
-                                        modifier = viewerModifier,
-                                    ) {
-                                        items(pageCount, key = { it }) { index ->
-                                            pageAt(index, PdfPageBox.Strip, widthPx, heightPx)
+                        if (isWebtoon) {
+                            readerDrawScaleProvider(zoomableState) {
+                                key(webtoonHorizontal, webtoonRtl, webtoonDual, landscapeCover) {
+                                    if (webtoonHorizontal) {
+                                        LazyRow(
+                                            state = listState,
+                                            reverseLayout = webtoonRtl,
+                                            userScrollEnabled = !multiTouch,
+                                            contentPadding = PaddingValues(vertical = sidePadding),
+                                            horizontalArrangement = Arrangement.spacedBy(pageGap),
+                                            modifier = viewerModifier,
+                                        ) {
+                                            items(pageCount, key = { it }) { index ->
+                                                pageAt(index, PdfPageBox.Strip, widthPx, heightPx)
+                                            }
                                         }
-                                    }
-                                } else if (webtoonDual) {
-                                    val spreadCount = dualSpreadCount(pageCount, landscapeCover)
-                                    val sidePaddingPx = with(LocalDensity.current) { (sidePadding * 2).roundToPx() }
-                                    val stripWidthPx = (widthPx - sidePaddingPx).coerceAtLeast(1)
-                                    LazyColumn(
-                                        state = listState,
-                                        userScrollEnabled = !multiTouch,
-                                        contentPadding = PaddingValues(horizontal = sidePadding),
-                                        verticalArrangement = Arrangement.spacedBy(pageGap),
-                                        modifier = viewerModifier,
-                                    ) {
-                                        items(
-                                            count = spreadCount,
-                                            key = { dualFirstPageIndex(it, landscapeCover) },
-                                        ) { spread ->
-                                            val (leftIdx, rightIdx) = dualLeftRight(
-                                                spread,
-                                                pageCount,
-                                                isRtl = false,
-                                                cover = landscapeCover,
-                                            )
-                                            if (leftIdx != null && rightIdx != null) {
-                                                var leftAspect by remember(leftIdx, ebookStyleGen) {
-                                                    mutableFloatStateOf(
-                                                        imageLoader?.pages?.getOrNull(leftIdx)?.layoutAspect
-                                                            ?.takeIf { it > 0f } ?: (1f / 1.414f),
-                                                    )
-                                                }
-                                                var rightAspect by remember(rightIdx, ebookStyleGen) {
-                                                    mutableFloatStateOf(
-                                                        imageLoader?.pages?.getOrNull(rightIdx)?.layoutAspect
-                                                            ?.takeIf { it > 0f } ?: (1f / 1.414f),
-                                                    )
-                                                }
-                                                LaunchedEffect(leftIdx, rightIdx, doc, imageLoader, ebookStyleGen) {
-                                                    if (doc is PdfDocumentModel.Vector) {
-                                                        val (la, ra) = withContext(Dispatchers.IO) {
-                                                            val l = runCatching { doc.session.pageAspect(leftIdx) }.getOrDefault(1f / 1.414f)
-                                                            val r = runCatching { doc.session.pageAspect(rightIdx) }.getOrDefault(1f / 1.414f)
-                                                            l to r
+                                    } else if (webtoonDual) {
+                                        val spreadCount = dualSpreadCount(pageCount, landscapeCover)
+                                        val sidePaddingPx = with(LocalDensity.current) { (sidePadding * 2).roundToPx() }
+                                        val stripWidthPx = (widthPx - sidePaddingPx).coerceAtLeast(1)
+                                        LazyColumn(
+                                            state = listState,
+                                            userScrollEnabled = !multiTouch,
+                                            contentPadding = PaddingValues(horizontal = sidePadding),
+                                            verticalArrangement = Arrangement.spacedBy(pageGap),
+                                            modifier = viewerModifier,
+                                        ) {
+                                            items(
+                                                count = spreadCount,
+                                                key = { dualFirstPageIndex(it, landscapeCover) },
+                                            ) { spread ->
+                                                val (leftIdx, rightIdx) = dualLeftRight(
+                                                    spread,
+                                                    pageCount,
+                                                    isRtl = false,
+                                                    cover = landscapeCover,
+                                                )
+                                                if (leftIdx != null && rightIdx != null) {
+                                                    var leftAspect by remember(leftIdx, ebookStyleGen) {
+                                                        mutableFloatStateOf(
+                                                            imageLoader?.pages?.getOrNull(leftIdx)?.layoutAspect
+                                                                ?.takeIf { it > 0f } ?: (1f / 1.414f),
+                                                        )
+                                                    }
+                                                    var rightAspect by remember(rightIdx, ebookStyleGen) {
+                                                        mutableFloatStateOf(
+                                                            imageLoader?.pages?.getOrNull(rightIdx)?.layoutAspect
+                                                                ?.takeIf { it > 0f } ?: (1f / 1.414f),
+                                                        )
+                                                    }
+                                                    LaunchedEffect(leftIdx, rightIdx, doc, imageLoader, ebookStyleGen) {
+                                                        if (doc is PdfDocumentModel.Vector) {
+                                                            val (la, ra) = withContext(Dispatchers.IO) {
+                                                                val l = runCatching { doc.session.pageAspect(leftIdx) }.getOrDefault(1f / 1.414f)
+                                                                val r = runCatching { doc.session.pageAspect(rightIdx) }.getOrDefault(1f / 1.414f)
+                                                                l to r
+                                                            }
+                                                            if (la > 0f) leftAspect = la
+                                                            if (ra > 0f) rightAspect = ra
+                                                        } else {
+                                                            imageLoader?.pages?.getOrNull(leftIdx)?.layoutAspect?.takeIf { it > 0f }?.let { leftAspect = it }
+                                                            imageLoader?.pages?.getOrNull(rightIdx)?.layoutAspect?.takeIf { it > 0f }?.let { rightAspect = it }
                                                         }
-                                                        if (la > 0f) leftAspect = la
-                                                        if (ra > 0f) rightAspect = ra
-                                                    } else {
-                                                        imageLoader?.pages?.getOrNull(leftIdx)?.layoutAspect?.takeIf { it > 0f }?.let { leftAspect = it }
-                                                        imageLoader?.pages?.getOrNull(rightIdx)?.layoutAspect?.takeIf { it > 0f }?.let { rightAspect = it }
                                                     }
+                                                    val combinedAspect = (leftAspect + rightAspect).coerceAtLeast(0.01f)
+                                                    val rowHeightPx = (stripWidthPx / combinedAspect).roundToInt().coerceAtLeast(1)
+                                                    val leftWidthPx = (stripWidthPx * leftAspect / combinedAspect).roundToInt().coerceAtLeast(1)
+                                                    val rightWidthPx = (stripWidthPx - leftWidthPx).coerceAtLeast(1)
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .aspectRatio(combinedAspect),
+                                                    ) {
+                                                        Box(Modifier.weight(leftAspect).fillMaxHeight()) {
+                                                            pageAt(leftIdx, PdfPageBox.Cell, leftWidthPx, rowHeightPx)
+                                                        }
+                                                        Box(Modifier.weight(rightAspect).fillMaxHeight()) {
+                                                            pageAt(rightIdx, PdfPageBox.Cell, rightWidthPx, rowHeightPx)
+                                                        }
+                                                    }
+                                                } else {
+                                                    val page = leftIdx ?: rightIdx ?: return@items
+                                                    pageAt(page, PdfPageBox.Webtoon, widthPx, heightPx)
                                                 }
-                                                val combinedAspect = (leftAspect + rightAspect).coerceAtLeast(0.01f)
-                                                val rowHeightPx = (stripWidthPx / combinedAspect).roundToInt().coerceAtLeast(1)
-                                                val leftWidthPx = (stripWidthPx * leftAspect / combinedAspect).roundToInt().coerceAtLeast(1)
-                                                val rightWidthPx = (stripWidthPx - leftWidthPx).coerceAtLeast(1)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .aspectRatio(combinedAspect),
-                                                ) {
-                                                    Box(Modifier.weight(leftAspect).fillMaxHeight()) {
-                                                        pageAt(leftIdx, PdfPageBox.Cell, leftWidthPx, rowHeightPx)
-                                                    }
-                                                    Box(Modifier.weight(rightAspect).fillMaxHeight()) {
-                                                        pageAt(rightIdx, PdfPageBox.Cell, rightWidthPx, rowHeightPx)
-                                                    }
-                                                }
-                                            } else {
-                                                val page = leftIdx ?: rightIdx ?: return@items
-                                                pageAt(page, PdfPageBox.Webtoon, widthPx, heightPx)
+                                            }
+                                        }
+                                    } else {
+                                        LazyColumn(
+                                            state = listState,
+                                            userScrollEnabled = !multiTouch,
+                                            contentPadding = PaddingValues(horizontal = sidePadding),
+                                            verticalArrangement = Arrangement.spacedBy(pageGap),
+                                            modifier = viewerModifier,
+                                        ) {
+                                            items(pageCount, key = { it }) { index ->
+                                                pageAt(index, PdfPageBox.Webtoon, widthPx, heightPx)
                                             }
                                         }
                                     }
-                                } else {
-                                    LazyColumn(
-                                        state = listState,
-                                        userScrollEnabled = !multiTouch,
-                                        contentPadding = PaddingValues(horizontal = sidePadding),
-                                        verticalArrangement = Arrangement.spacedBy(pageGap),
-                                        modifier = viewerModifier,
-                                    ) {
-                                        items(pageCount, key = { it }) { index ->
-                                            pageAt(index, PdfPageBox.Webtoon, widthPx, heightPx)
-                                        }
-                                    }
                                 }
                             }
-                        }
-                    } else if (pagerDual) {
-                        val spreadAt: @Composable (Int) -> Unit = { spread ->
-                            PdfDualSpread(
-                                spread = spread,
-                                pageCount = pageCount,
-                                isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
-                                cover = landscapeCover,
-                                gap = dualPageGap,
-                                viewWidthPx = widthPx,
-                                viewHeightPx = heightPx,
-                                scaleType = scaleType,
-                                isVertical = readingMode == ReadingModeType.VERTICAL,
-                                styleGeneration = ebookStyleGen,
-                                onClick = pageClick,
-                                onDoubleClick = doubleTap,
-                                onRenderZoom = { dualZoom = it },
-                                aspectOf = { index ->
-                                    val fromImage = imageLoader?.pages?.getOrNull(index)?.layoutAspect ?: 0f
-                                    if (fromImage > 0f) {
-                                        fromImage
-                                    } else if (doc is PdfDocumentModel.Vector) {
-                                        withContext(Dispatchers.IO) {
-                                            runCatching { doc.session.pageAspect(index) }.getOrDefault(1f / 1.414f)
+                        } else if (pagerDual) {
+                            val spreadAt: @Composable (Int) -> Unit = { spread ->
+                                PdfDualSpread(
+                                    spread = spread,
+                                    pageCount = pageCount,
+                                    isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
+                                    cover = landscapeCover,
+                                    gap = dualPageGap,
+                                    viewWidthPx = widthPx,
+                                    viewHeightPx = heightPx,
+                                    scaleType = scaleType,
+                                    isVertical = readingMode == ReadingModeType.VERTICAL,
+                                    styleGeneration = ebookStyleGen,
+                                    onClick = pageClick,
+                                    onDoubleClick = doubleTap,
+                                    onRenderZoom = { dualZoom = it },
+                                    aspectOf = { index ->
+                                        val fromImage = imageLoader?.pages?.getOrNull(index)?.layoutAspect ?: 0f
+                                        if (fromImage > 0f) {
+                                            fromImage
+                                        } else if (doc is PdfDocumentModel.Vector) {
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { doc.session.pageAspect(index) }.getOrDefault(1f / 1.414f)
+                                            }
+                                        } else {
+                                            1f / 1.414f
                                         }
-                                    } else {
-                                        1f / 1.414f
-                                    }
-                                },
-                                pageAt = pageAt,
-                            )
-                        }
-                        if (readingMode == ReadingModeType.VERTICAL) {
+                                    },
+                                    pageAt = pageAt,
+                                )
+                            }
+                            if (readingMode == ReadingModeType.VERTICAL) {
+                                VerticalPager(
+                                    state = pagerState,
+                                    userScrollEnabled = !multiTouch,
+                                    modifier = viewerModifier,
+                                ) { index -> spreadAt(index) }
+                            } else {
+                                val pagerRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT
+                                val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
+                                HorizontalPager(
+                                    state = pagerState,
+                                    reverseLayout = pagerRtl xor isRtlLayout,
+                                    userScrollEnabled = !multiTouch,
+                                    modifier = viewerModifier,
+                                ) { index -> spreadAt(index) }
+                            }
+                        } else if (readingMode == ReadingModeType.VERTICAL) {
                             VerticalPager(
                                 state = pagerState,
                                 userScrollEnabled = !multiTouch,
                                 modifier = viewerModifier,
-                            ) { index -> spreadAt(index) }
+                            ) { index -> pageAt(index, PdfPageBox.Single, widthPx, heightPx) }
                         } else {
-                            val pagerRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT
-                            val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
                             HorizontalPager(
                                 state = pagerState,
-                                reverseLayout = pagerRtl xor isRtlLayout,
+                                reverseLayout = (readingMode == ReadingModeType.RIGHT_TO_LEFT) xor
+                                    (LocalLayoutDirection.current == LayoutDirection.Rtl),
                                 userScrollEnabled = !multiTouch,
                                 modifier = viewerModifier,
-                            ) { index -> spreadAt(index) }
+                            ) { index -> pageAt(index, PdfPageBox.Single, widthPx, heightPx) }
                         }
-                    } else if (readingMode == ReadingModeType.VERTICAL) {
-                        VerticalPager(
-                            state = pagerState,
-                            userScrollEnabled = !multiTouch,
-                            modifier = viewerModifier,
-                        ) { index -> pageAt(index, PdfPageBox.Single, widthPx, heightPx) }
-                    } else {
-                        HorizontalPager(
-                            state = pagerState,
-                            reverseLayout = (readingMode == ReadingModeType.RIGHT_TO_LEFT) xor
-                                (LocalLayoutDirection.current == LayoutDirection.Rtl),
-                            userScrollEnabled = !multiTouch,
-                            modifier = viewerModifier,
-                        ) { index -> pageAt(index, PdfPageBox.Single, widthPx, heightPx) }
-                    }
-                    NavigationOverlay(
-                        visible = showNavigationOverlay,
-                        regions = regions,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (!isWebtoon) {
-                        EInkRefreshOverlay(pagerState = pagerState)
+                        NavigationOverlay(
+                            visible = showNavigationOverlay,
+                            regions = regions,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (!isWebtoon) {
+                            EInkRefreshOverlay(pagerState = pagerState)
+                        }
                     }
                 }
             }
@@ -2941,9 +3069,39 @@ private fun PdfReaderScreen(
             },
             showScaleFitCycle = !isWebtoon && (!pagerDual || !dualPageGap),
             showLandscapeCover = dualSpreadActive,
-            onClickContents = { contentsOpen = true },
+            onClickContents = { openContents() },
         )
-        if (contentsOpen) {
+        if (isEbook) {
+            AnimatedVisibility(
+                visible = contentsOpen,
+                modifier = Modifier.zIndex(2f),
+                enter = fadeIn(), exit = fadeOut(),
+            ) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)).clickable { contentsOpen = false })
+            }
+            AnimatedVisibility(
+                visible = contentsOpen,
+                modifier = Modifier.align(AbsoluteAlignment.CenterLeft).zIndex(3f),
+                enter = slideInHorizontally { -it },
+                exit = slideOutHorizontally { -it },
+            ) {
+                Surface(modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(0.84f).fillMaxHeight()) {
+                    PdfContentsList(
+                        fileName = title,
+                        chapters = doc?.chapters.orEmpty(),
+                        pageCount = pageCount,
+                        currentPage = currentPage,
+                        listState = contentsListState,
+                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        autoLocate = contentsOpen,
+                        onPick = { page ->
+                            contentsOpen = false
+                            scope.launch { jumpToPdfPage(page, animate = true) }
+                        },
+                    )
+                }
+            }
+        } else if (contentsOpen) {
             PdfContentsSheet(
                 fileName = title,
                 chapters = doc?.chapters.orEmpty(),
@@ -3101,8 +3259,7 @@ private fun PdfSingleImagePage(
                 .zoomable(
                     state = zoomableState,
                     onClick = onClick,
-                    onLongClick = pressHoldZoom.onLongClick,
-                    onDoubleClick = onDoubleClick,
+                    onDoubleClick = null,
                 ),
         ) {
             PagerItem(
@@ -3219,8 +3376,7 @@ private fun PdfDualSpread(
                 .zoomable(
                     state = zoomableState,
                     onClick = onClick,
-                    onLongClick = pressHoldZoom.onLongClick,
-                    onDoubleClick = onDoubleClick,
+                    onDoubleClick = null,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -3339,7 +3495,7 @@ private fun PdfSingleVectorPage(
     DisposableEffect(index, styleGeneration) {
         onDispose { bitmap?.recycle() }
     }
-    val pressHoldZoom = rememberPressHoldZoom(zoomableState)
+    val pressHoldZoom = rememberPressHoldZoom(zoomableState, allowHoldZoom = !containPage)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -3355,8 +3511,7 @@ private fun PdfSingleVectorPage(
                     EnabledZoomGestures(zoom = true, pan = false)
                 },
                 onClick = onClick,
-                onLongClick = pressHoldZoom.onLongClick,
-                onDoubleClick = onDoubleClick,
+                onDoubleClick = null,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -3616,6 +3771,40 @@ private fun PdfPageBitmap(
     }
 }
 
+/** Reserve a bounded left-edge area for devices that dispatch only legacy back events. */
+@Composable
+private fun Modifier.ebookContentsSwipe(onOpen: () -> Unit): Modifier {
+    val density = LocalDensity.current
+    val edgeWidthPx = with(density) { 24.dp.toPx() }
+    val exclusionHeightPx = with(density) { 200.dp.toPx() }
+    return systemGestureExclusion { coordinates ->
+        val height = coordinates.size.height.toFloat()
+        val top = ((height - exclusionHeightPx) / 2f).coerceAtLeast(0f)
+        androidx.compose.ui.geometry.Rect(0f, top, edgeWidthPx, (top + exclusionHeightPx).coerceAtMost(height))
+    }.pointerInput(Unit) {
+        val edgeWidth = 24.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.position.x > edgeWidth) return@awaitEachGesture
+            var opened = false
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!opened) {
+                    if (!change.pressed || event.changes.count { it.pressed } > 1) break
+                    val delta = change.position - down.position
+                    if (abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) break
+                    if (delta.x > viewConfiguration.touchSlop && delta.x > abs(delta.y) * 1.5f) {
+                        opened = true
+                        onOpen()
+                    }
+                }
+                if (opened) change.consume()
+            } while (change.pressed)
+        }
+    }
+}
+
 @Composable
 private fun PdfContentsSheet(
     fileName: String,
@@ -3627,8 +3816,6 @@ private fun PdfContentsSheet(
     onPick: (Int) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    val pageIndex = (currentPage - 1).coerceAtLeast(0)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -3637,177 +3824,200 @@ private fun PdfContentsSheet(
         dragHandle = null,
         contentWindowInsets = { WindowInsets() },
     ) {
-        val pagesOnly = chapters.isEmpty()
-        val entries = remember(chapters, pageCount, fileName) {
-            pdfTocWithFileName(fileName, chapters, pageCount)
+        PdfContentsList(
+            fileName, chapters, pageCount, currentPage, listState,
+            modifier = Modifier.readerSheetBox(GalleryGridDefaults.capReaderSheet()).navigationBarsPadding(),
+            onPick = onPick,
+        )
+    }
+}
+
+@Composable
+private fun PdfContentsList(
+    fileName: String,
+    chapters: List<PdfTocEntry>,
+    pageCount: Int,
+    currentPage: Int,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    modifier: Modifier,
+    autoLocate: Boolean = false,
+    onPick: (Int) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val pageIndex = (currentPage - 1).coerceAtLeast(0)
+    val pagesOnly = chapters.isEmpty()
+    val entries = remember(chapters, pageCount, fileName) {
+        pdfTocWithFileName(fileName, chapters, pageCount)
+    }
+    val nearest = if (entries.isEmpty()) -1 else nearestPdfTocIndex(entries, pageIndex)
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val queryTrim = query.trim()
+    val visible = remember(entries, queryTrim) {
+        entries.mapIndexed { index, entry -> index to entry }.filter { (_, entry) ->
+            queryTrim.isEmpty() || entry.title.contains(queryTrim, ignoreCase = true)
         }
-        val nearest = if (entries.isEmpty()) -1 else nearestPdfTocIndex(entries, pageIndex)
-        var searching by remember { mutableStateOf(false) }
-        var query by remember { mutableStateOf("") }
-        val queryTrim = query.trim()
-        val visible = remember(entries, queryTrim) {
-            entries.mapIndexed { index, entry -> index to entry }.filter { (_, entry) ->
-                queryTrim.isEmpty() || entry.title.contains(queryTrim, ignoreCase = true)
-            }
+    }
+    val headerStyle = MaterialTheme.typography.bodyLarge
+    val iconSize = with(LocalDensity.current) { headerStyle.fontSize.toDp() }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(searching) {
+        if (searching) {
+            focusRequester.requestFocus()
+            keyboard?.show()
         }
-        val headerStyle = MaterialTheme.typography.bodyLarge
-        val iconSize = with(LocalDensity.current) { headerStyle.fontSize.toDp() }
-        val focusRequester = remember { FocusRequester() }
-        val keyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(searching) {
+    }
+    LaunchedEffect(autoLocate, nearest) {
+        if (autoLocate && nearest >= 0 && queryTrim.isEmpty()) listState.scrollToItem(nearest)
+    }
+    LaunchedEffect(queryTrim) {
+        if (queryTrim.isNotEmpty() && visible.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+    fun jumpToFirstResult() {
+        val first = visible.firstOrNull()?.second ?: return
+        onPick(first.pageIndex)
+    }
+    Column(modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (searching) {
-                focusRequester.requestFocus()
-                keyboard?.show()
-            }
-        }
-        LaunchedEffect(queryTrim) {
-            if (queryTrim.isNotEmpty() && visible.isNotEmpty()) {
-                listState.scrollToItem(0)
-            }
-        }
-        fun jumpToFirstResult() {
-            val first = visible.firstOrNull()?.second ?: return
-            onPick(first.pageIndex)
-        }
-        Column(Modifier.readerSheetBox(GalleryGridDefaults.capReaderSheet()).navigationBarsPadding()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (searching) {
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        textStyle = headerStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { jumpToFirstResult() }),
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(focusRequester),
-                        decorationBox = { inner ->
-                            if (query.isEmpty()) {
-                                Text(
-                                    stringResource(R.string.pdf_reader_contents_search),
-                                    style = headerStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                } else {
-                    Text(
-                        when {
-                            pagesOnly -> stringResource(R.string.pdf_reader_pages)
-                            nearest >= 0 -> entries[nearest].title
-                            else -> stringResource(R.string.pdf_reader_contents)
-                        },
-                        style = headerStyle,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (entries.isNotEmpty()) {
-                    val searchInteraction = remember { MutableInteractionSource() }
-                    val locateInteraction = remember { MutableInteractionSource() }
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = stringResource(R.string.pdf_reader_contents_search),
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(iconSize + 4.dp)
-                            .clickable(
-                                interactionSource = searchInteraction,
-                                indication = null,
-                            ) {
-                                searching = !searching
-                                if (!searching) {
-                                    query = ""
-                                    keyboard?.hide()
-                                }
-                            },
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.MyLocation,
-                        contentDescription = stringResource(R.string.pdf_reader_contents_locate),
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(iconSize + 4.dp)
-                            .clickable(
-                                interactionSource = locateInteraction,
-                                indication = null,
-                            ) {
-                                val target = visible.indexOfFirst { it.first == nearest }.let { found ->
-                                    if (found >= 0) found else 0
-                                }
-                                scope.launch { listState.animateScrollToItem(target) }
-                            },
-                    )
-                }
-            }
-            if (visible.isEmpty()) {
-                Text(
-                    stringResource(R.string.pdf_reader_contents_no_matches),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp),
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    textStyle = headerStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { jumpToFirstResult() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) {
+                            Text(
+                                stringResource(R.string.pdf_reader_contents_search),
+                                style = headerStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        inner()
+                    },
                 )
             } else {
-                LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    itemsIndexed(visible, key = { _, item -> "${item.first}-${item.second.pageIndex}-${item.second.depth}-${item.second.title}" }) { _, item ->
-                        val index = item.first
-                        val entry = item.second
-                        val selected = index == nearest
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                )
-                                .clickable { onPick(entry.pageIndex) }
-                                .padding(
-                                    start = if (pagesOnly) 16.dp else (12 + entry.depth * 12).dp,
-                                    end = 16.dp,
-                                    top = 10.dp,
-                                    bottom = 10.dp,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
+                Text(
+                    when {
+                        pagesOnly -> stringResource(R.string.pdf_reader_pages)
+                        nearest >= 0 -> entries[nearest].title
+                        else -> stringResource(R.string.pdf_reader_contents)
+                    },
+                    style = headerStyle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (entries.isNotEmpty()) {
+                val searchInteraction = remember { MutableInteractionSource() }
+                val locateInteraction = remember { MutableInteractionSource() }
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = stringResource(R.string.pdf_reader_contents_search),
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .size(iconSize + 4.dp)
+                        .clickable(
+                            interactionSource = searchInteraction,
+                            indication = null,
                         ) {
-                            Text(
-                                entry.title,
-                                style = if (pagesOnly || entry.depth <= 1) {
-                                    MaterialTheme.typography.bodyLarge
+                            searching = !searching
+                            if (!searching) {
+                                query = ""
+                                keyboard?.hide()
+                            }
+                        },
+                )
+                Icon(
+                    imageVector = Icons.Outlined.MyLocation,
+                    contentDescription = stringResource(R.string.pdf_reader_contents_locate),
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .size(iconSize + 4.dp)
+                        .clickable(
+                            interactionSource = locateInteraction,
+                            indication = null,
+                        ) {
+                            val target = visible.indexOfFirst { it.first == nearest }.let { found ->
+                                if (found >= 0) found else 0
+                            }
+                            scope.launch { listState.animateScrollToItem(target) }
+                        },
+                )
+            }
+        }
+        if (visible.isEmpty()) {
+            Text(
+                stringResource(R.string.pdf_reader_contents_no_matches),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                itemsIndexed(visible, key = { _, item -> "${item.first}-${item.second.pageIndex}-${item.second.depth}-${item.second.title}" }) { _, item ->
+                    val index = item.first
+                    val entry = item.second
+                    val selected = index == nearest
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
                                 } else {
-                                    MaterialTheme.typography.bodyMedium
+                                    Color.Transparent
                                 },
-                                color = if (pagesOnly || entry.depth <= 1) {
-                                    MaterialTheme.colorScheme.onSurface
+                            )
+                            .clickable { onPick(entry.pageIndex) }
+                            .padding(
+                                start = if (pagesOnly) 16.dp else (12 + entry.depth * 12).dp,
+                                end = 16.dp,
+                                top = 10.dp,
+                                bottom = 10.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            entry.title,
+                            style = if (pagesOnly || entry.depth <= 1) {
+                                MaterialTheme.typography.bodyLarge
+                            } else {
+                                MaterialTheme.typography.bodyMedium
+                            },
+                            color = if (pagesOnly || entry.depth <= 1) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            textAlign = if (pagesOnly) TextAlign.Center else TextAlign.Start,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!pagesOnly) {
+                            Text(
+                                "${entry.pageIndex + 1}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                textAlign = if (pagesOnly) TextAlign.Center else TextAlign.Start,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(start = 12.dp),
                             )
-                            if (!pagesOnly) {
-                                Text(
-                                    "${entry.pageIndex + 1}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(start = 12.dp),
-                                )
-                            }
                         }
                     }
                 }

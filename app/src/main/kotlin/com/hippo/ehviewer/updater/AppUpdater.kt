@@ -70,7 +70,7 @@ object AppUpdater {
                     return Release(shortSha, changelog, archiveUrl)
                 }
             } else {
-                val curVersion = normalizeVersion(BuildConfig.RAW_VERSION_NAME)
+                val curVersion = normalizeVersion(BuildConfig.UPSTREAM_VERSION_NAME)
                 val release = ghGet<GithubRelease>(LATEST_RELEASE_URL)
                 val latestVersion = normalizeVersion(release.version)
                 val description = release.info.orEmpty().ifBlank { release.version }

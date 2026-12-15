@@ -131,12 +131,13 @@ class PressHoldZoomController internal constructor(
 fun rememberPressHoldZoom(
     zoomableState: ZoomableState,
     onFallbackLongClick: ((Offset) -> Unit)? = null,
+    allowHoldZoom: Boolean = true,
 ): PressHoldZoomBinding {
     val scope = rememberCoroutineScope()
     val prefValue by Settings.pressHoldZoom.collectAsState()
     val toggle by Settings.pressHoldZoomToggle.collectAsState()
     val longTapMenuEnabled by Settings.readerLongTapAction.collectAsState()
-    val factor = pressHoldZoomFactor(prefValue)
+    val factor = if (allowHoldZoom) pressHoldZoomFactor(prefValue) else 0f
     val currentFactor by rememberUpdatedState(factor)
     val currentToggle by rememberUpdatedState(toggle)
     val controller = remember(zoomableState, scope) {

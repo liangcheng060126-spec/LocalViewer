@@ -224,8 +224,10 @@ fun WebtoonViewer(
                     }
                 }
             },
-            onLongClick = pressHoldZoom.onLongClick,
-            onDoubleClick = doubleTap,
+            // The outer host owns long-press auto-turn and double-tap stop.
+            // No double-tap recognizer: a single tap advances immediately.
+            onLongClick = null,
+            onDoubleClick = null,
         )
 
     val gap = if (withGaps) 15.dp else 0.dp
