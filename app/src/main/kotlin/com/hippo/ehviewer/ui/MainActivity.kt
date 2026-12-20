@@ -171,6 +171,7 @@ import com.hippo.ehviewer.ui.main.sharedUploadFiles
 import com.hippo.ehviewer.ui.music.LocalMusicPlayer
 import com.hippo.ehviewer.ui.music.LocalOpenMusicFolder
 import com.hippo.ehviewer.ui.music.MiniPlayer
+import com.hippo.ehviewer.ui.music.MusicFolderOpener
 import com.hippo.ehviewer.ui.music.MusicScanSnackbar
 import com.hippo.ehviewer.ui.navToReader
 import com.hippo.ehviewer.ui.reader.PendingReaderOpen
@@ -182,7 +183,7 @@ import com.hippo.ehviewer.ui.screen.LocalFolderExitHistory
 import com.hippo.ehviewer.ui.screen.openMusicFolder
 import com.hippo.ehviewer.ui.screen.openSelectionPlace
 import com.hippo.ehviewer.ui.screen.toggleHistorySection
-import com.hippo.ehviewer.ui.screen.toggleLibraryFlattenMode
+import com.hippo.ehviewer.ui.screen.toggleLibraryGrouping
 import com.hippo.ehviewer.ui.settings.showNewVersion
 import com.hippo.ehviewer.ui.theme.ThemeSelectorDialog
 import com.hippo.ehviewer.ui.theme.snackbarActionContentColor
@@ -520,6 +521,9 @@ private fun MainNavDestinationIcon(
 }
 
 class MainActivity : AppCompatActivity() {
+    // Reader destinations overlap during animated gallery switches.
+    internal val readerSessions = mutableStateListOf<Any>()
+
     internal val musicPlayer get() = (application as com.hippo.ehviewer.EhApplication).musicPlayer
 
     private var shareUrl: String? = null
@@ -840,13 +844,14 @@ class MainActivity : AppCompatActivity() {
                 LocalWindowSizeClass provides windowSizeClass,
                 LocalShowNavShortcutFab provides showNavShortcutFab,
                 LocalMusicPlayer provides musicPlayer,
-                LocalOpenMusicFolder provides { target ->
+                LocalOpenMusicFolder provides MusicFolderOpener { target, backToUpper ->
                     if (musicPlayer.docked) explorerPanel.close()
                     musicPlayer.expanded = false
                     scope.launch {
                         val opened = with(navigator) {
                             openMusicFolder(
                                 target,
+                                backToUpper = backToUpper,
                                 fromHistory = selectedTab == HistoryScreenDestination,
                                 fromLibrary = selectedTab == LibraryScreenDestination,
                             )
@@ -937,7 +942,7 @@ class MainActivity : AppCompatActivity() {
                                                     item = item,
                                                     selected = selected,
                                                     onLongClick = if (item.direction == LibraryScreenDestination) {
-                                                        { toggleLibraryFlattenMode() }
+                                                        { toggleLibraryGrouping(selected) }
                                                     } else {
                                                         null
                                                     },
@@ -985,7 +990,7 @@ class MainActivity : AppCompatActivity() {
                                                         item = item,
                                                         selected = selected,
                                                         onLongClick = if (item.direction == LibraryScreenDestination) {
-                                                            { toggleLibraryFlattenMode() }
+                                                            { toggleLibraryGrouping(selected) }
                                                         } else {
                                                             null
                                                         },

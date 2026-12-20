@@ -58,6 +58,9 @@ object AppConfig {
      * Accepts release names (`…-easytier-arm64-v8a.apk`) and CI names (`easytier-arm64-v8a-<sha>`).
      */
     fun matchVariant(name: String): Boolean {
+        if (BuildConfig.BUILD_TYPE == "localRelease") {
+            return com.hippo.ehviewer.updater.matchesCustomReleaseAsset(name, abi)
+        }
         val n = name.lowercase()
         val channel = releaseChannel.lowercase()
         val channelOk = n.contains("-$channel-") ||

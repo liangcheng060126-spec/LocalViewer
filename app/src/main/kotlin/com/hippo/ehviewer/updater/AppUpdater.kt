@@ -70,13 +70,10 @@ object AppUpdater {
                     return Release(shortSha, changelog, archiveUrl)
                 }
             } else {
-                val curVersion = normalizeVersion(BuildConfig.UPSTREAM_VERSION_NAME)
                 val release = ghGet<GithubRelease>(LATEST_RELEASE_URL)
-                val latestVersion = normalizeVersion(release.version)
-                val description = release.info.orEmpty().ifBlank { release.version }
-                val downloadUrl = release.getDownloadLink()
-                if (latestVersion != curVersion) {
-                    return Release(release.version, description, downloadUrl)
+                if (isNewerRelease(release.version, BuildConfig.RAW_VERSION_NAME)) {
+                    val description = release.info.orEmpty().ifBlank { release.version }
+                    return Release(release.version, description, release.getDownloadLink())
                 }
             }
         }
@@ -105,8 +102,6 @@ object AppUpdater {
         }
     }
 }
-
-private fun normalizeVersion(version: String) = version.trim().removePrefix("v").removePrefix("V")
 
 private suspend inline fun <reified T> ghGet(url: String): T {
     val text = ghStatement(url).execute { it.bodyAsText() }

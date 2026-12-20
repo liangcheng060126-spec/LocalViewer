@@ -4,7 +4,7 @@
 
 在手机上看漫画、读 TXT 和 PDF。轻点翻页区就能翻页，长按让书页自动前进。图片和小说分别记住阅读方式，切换书籍时不用重新调。
 
-**1.14.17.1** · Android 12 及以上 · ARM64 · 34.1 MiB · 基于 [LocalViewer 1.14.17](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.17) 的社区分支
+**开发版本 1.14.19.1（尚未发布）** · Android 12 及以上 · ARM64 · 基于 [LocalViewer 1.14.19](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.19) 的社区分支。顶部下载链接仍指向上一正式发布 1.14.17.1。
 
 ## 上手试试
 
@@ -28,11 +28,15 @@
 
 ## 同步的上游功能
 
-从图库顶部下拉可切换到音乐库，按艺术家、年份或专辑整理音乐。文件夹也可以切到「音乐」视图。上游还加入了 CUE、无缝播放、FFmpeg 视频解码和去隔行，并修复了 TXT 无缝滚动问题。此处提供 default 版，内置 AList 或 OpenList 引擎的版本由上游单独分发。
+从图库顶部下拉可切换到音乐库，按艺术家、年份或专辑整理音乐。文件夹也可以切到「音乐」视图。保留 CUE、无缝播放、FFmpeg 视频解码和去隔行、TXT 无缝滚动修复。
+
+1.14.19.1 合入官方 1.14.18 和 1.14.19 共 58 个提交，固定基线 `c27d045f3213ec1726834acaecf9583f1917b03c`：历史文件类型筛选和可配置默认筛选、音乐收藏/播放队列与专辑顺序、音乐输出设备和播放结束计时、播放器长按快进、阅读/视频/音乐菜单局部重置，以及旧视频格式、WCG 退出恢复和界面修复。阅读菜单重置沿用上游的局部范围，不清除图片/小说各自的连翻模式记忆。全局重置仍按用户确认恢复全部默认值。
+
+此处提供 default 版，内置 AList、OpenList 或 EasyTier 的版本由上游单独分发。
 
 ## 安装和更新
 
-在 [Releases](https://github.com/liangcheng060126-spec/LocalViewer/releases/latest) 下载以 `.apk` 结尾的文件。包名为 `moe.tarsin.localviewer.debug`，可与上游正式版并存。已有同签名的本分支版本可直接覆盖升级。应用内更新检查仍参考上游，获取本分支的定制更新请看这里的 Releases。
+在 [Releases](https://github.com/liangcheng060126-spec/LocalViewer/releases/latest) 下载以 `.apk` 结尾的文件。包名为 `moe.tarsin.localviewer.debug`，可与上游正式版并存。已有同签名的本分支版本可直接覆盖升级。从 1.14.19.1 起，应用内正式更新固定查询本分支 Releases，比较完整版本号，仅接受更高版本，并选择同系列同架构的定制 APK。不会把旧发布或上游正式包当作本包更新。暂未发布时不会提示回退。CI 渠道需要另行配置本分支构建产物，日常使用正式发布渠道。
 
 ## 从源码构建
 

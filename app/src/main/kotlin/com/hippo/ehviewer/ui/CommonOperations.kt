@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.ui
 
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.ehviewer.core.files.delete
@@ -26,6 +27,7 @@ import com.hippo.ehviewer.ui.tools.DialogState
 import com.hippo.ehviewer.ui.tools.awaitConfirmationOrCancel
 import com.hippo.ehviewer.util.restartApplication
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okio.Path
@@ -186,6 +188,7 @@ fun openLocalBrowseDir(
     fromLibrary: Boolean = false,
     fromSidePanel: Boolean = false,
     sidePanelOpen: Boolean = false,
+    backToUpper: Boolean = false,
 ) {
     val full = buildLocalBrowseStack(
         rootId = rootId,
@@ -194,7 +197,7 @@ fun openLocalBrowseDir(
         relativePath = relativePath,
         preferMediaStore = preferMediaStore,
     )
-    val walkParents = walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
+    val walkParents = backToUpper || walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
     ExplorerWindows.prepareSpawn()
     BrowseSession.localStack = if (walkParents) full else listOf(full.last())
     ExplorerWindows.finishLocalSpawn(rootDisplayName, fromHistory, fromLibrary, fromSidePanel)
@@ -216,10 +219,11 @@ fun openSmbBrowseDir(
     fromLibrary: Boolean = false,
     fromSidePanel: Boolean = false,
     sidePanelOpen: Boolean = false,
+    backToUpper: Boolean = false,
 ) {
     val remote = remoteDir.trim('/').let { if (it == ".") "" else it }
     val segments = remote.split('/').filter { it.isNotEmpty() }
-    val walkParents = walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
+    val walkParents = backToUpper || walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
     val leaveOnBack = leaveBrowserOnBack(fromHistory, fromLibrary, fromSidePanel, sidePanelOpen, walkParents)
     ExplorerWindows.prepareSpawn()
     BrowseSession.setSmbSegments(sourceId, segments)
@@ -246,10 +250,11 @@ fun openWebDavBrowseDir(
     fromLibrary: Boolean = false,
     fromSidePanel: Boolean = false,
     sidePanelOpen: Boolean = false,
+    backToUpper: Boolean = false,
 ) {
     val remote = remoteDir.trim('/').let { if (it == ".") "" else it }
     val segments = remote.split('/').filter { it.isNotEmpty() }
-    val walkParents = walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
+    val walkParents = backToUpper || walkUpperDirsForBrowseOpen(fromHistory, fromLibrary, sidePanelOpen)
     val leaveOnBack = leaveBrowserOnBack(fromHistory, fromLibrary, fromSidePanel, sidePanelOpen, walkParents)
     ExplorerWindows.prepareSpawn()
     BrowseSession.setWebDavSegments(sourceId, segments)
@@ -425,4 +430,14 @@ suspend fun showRestartDialog() {
         Text(stringResource(R.string.settings_restart))
     }
     restartApplication()
+}
+
+internal suspend fun Context.showBriefToast(message: String) {
+    val toast = Toast.makeText(this, message, Toast.LENGTH_SHORT)
+    toast.show()
+    try {
+        delay(1_000L)
+    } finally {
+        toast.cancel()
+    }
 }

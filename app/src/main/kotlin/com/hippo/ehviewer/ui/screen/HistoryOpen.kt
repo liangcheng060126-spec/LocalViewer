@@ -6,6 +6,7 @@ import com.ehviewer.core.database.model.GalleryEntity
 import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_ARCHIVE
 import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_VIDEO_FILE
 import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_VIDEO_FOLDER
+import com.ehviewer.core.files.openFileDescriptor
 import com.ehviewer.core.i18n.R
 import com.ehviewer.core.model.BaseGalleryInfo
 import com.ehviewer.core.model.GalleryInfo.Companion.NOT_FAVORITED
@@ -65,6 +66,22 @@ import moe.tarsin.snackbar
 import moe.tarsin.string
 import okio.Path.Companion.toPath
 
+context(_: SnackbarHostState)
+internal suspend fun readableHistorySource(context: Context, path: String?): String? {
+    val available = path != null && withIOContext {
+        runCatching {
+            val zip = ZipPaths.parse(path)
+            if (zip == null) {
+                path.toPath().openFileDescriptor("r").use { true }
+            } else {
+                withLocalZipCentralDirectory(zip.first.toPath()) { it.find(zip.second) != null } == true
+            }
+        }.getOrDefault(false)
+    }
+    if (!available) snackbar(context.getString(R.string.history_unavailable))
+    return path.takeIf { available }
+}
+
 /**
  * Open one history row the same way History does.
  * [filterQuery] records a device search when the list was filtered.
@@ -115,6 +132,7 @@ fun openHistoryRecord(
                     if (inApp) {
                         OpenFileExternally.playLocal(context, path, displayName = name, mimeType = mime)
                     } else {
+                        readableHistorySource(context, path) ?: return@launch
                         OpenFileExternally.openLocal(context, path, displayName = name, mimeType = mime)
                     }
                     return@launch
@@ -512,6 +530,7 @@ fun openHistoryRecord(
                 if (OpenFileExternally.shouldOpenHtmlInBrowser(name) ||
                     OpenFileExternally.shouldOpenHtmlInBrowser(path)
                 ) {
+                    readableHistorySource(context, path) ?: return@launch
                     withIOContext {
                         LocalHistory.recordLocalFile(path, title = name, thumbKey = info.thumbKey)
                         try {
@@ -559,14 +578,15 @@ fun openHistoryRecord(
                 }
                 val mime = mimeTypeForFileName(name)
                 val isVideo = isVideoFileName(name) || isVideoFileName(path)
+                val inApp = isVideo && localFolderVideoUsesMedia3(
+                    media3 = Settings.useMedia3Player.value,
+                    media3ForLocalFiles = Settings.useMedia3PlayerForLocalFiles.value,
+                    skipUnsupported = shouldSkipMedia3UnsupportedVideo(name) || shouldSkipMedia3UnsupportedVideo(path),
+                )
+                if (!inApp) readableHistorySource(context, path) ?: return@launch
                 withIOContext {
                     LocalHistory.recordLocalFile(path, title = name, thumbKey = info.thumbKey)
                     try {
-                        val inApp = isVideo && localFolderVideoUsesMedia3(
-                            media3 = Settings.useMedia3Player.value,
-                            media3ForLocalFiles = Settings.useMedia3PlayerForLocalFiles.value,
-                            skipUnsupported = shouldSkipMedia3UnsupportedVideo(name) || shouldSkipMedia3UnsupportedVideo(path),
-                        )
                         if (inApp) {
                             OpenFileExternally.playLocal(context, path, displayName = name, mimeType = mime)
                         } else {
@@ -868,22 +888,23 @@ internal suspend fun openMusicFolder(
     target: LocalHistoryTarget,
     fromHistory: Boolean,
     fromLibrary: Boolean,
+    backToUpper: Boolean = false,
 ): Boolean {
     when (target) {
         is LocalHistoryTarget.LocalBrowseFolder -> {
             val root = withIOContext { LocalLibrary.loadRoot(target.rootId) } ?: return false
             val path = LocalLibrary.rootPath(root) ?: return false
-            openLocalBrowseDir(root.id, root.displayName, path, target.relativePath, root.prefersMediaStore, fromHistory, fromLibrary)
+            openLocalBrowseDir(root.id, root.displayName, path, target.relativePath, root.prefersMediaStore, fromHistory, fromLibrary, backToUpper = backToUpper)
         }
         is LocalHistoryTarget.SmbBrowseFolder -> {
             val source = withIOContext { SmbRepository.load(target.sourceId) } ?: return false
-            openSmbBrowseDir(source.id, target.relativePath, fromHistory, fromLibrary)
+            openSmbBrowseDir(source.id, target.relativePath, fromHistory, fromLibrary, backToUpper = backToUpper)
         }
         is LocalHistoryTarget.WebDavBrowseFolder -> {
             val source = withIOContext { WebDavRepository.load(target.sourceId) } ?: return false
-            openWebDavBrowseDir(source.id, target.relativePath, fromHistory, fromLibrary)
+            openWebDavBrowseDir(source.id, target.relativePath, fromHistory, fromLibrary, backToUpper = backToUpper)
         }
-        else -> return openFileParent(target, fromHistory, fromLibrary)
+        else -> return openFileParent(target, fromHistory, fromLibrary, backToUpper = backToUpper)
     }
     return true
 }
@@ -893,6 +914,7 @@ internal suspend fun openFileParent(
     target: LocalHistoryTarget,
     fromHistory: Boolean,
     fromLibrary: Boolean,
+    backToUpper: Boolean = false,
 ): Boolean {
     when (target) {
         is LocalHistoryTarget.LocalFile -> {
@@ -906,15 +928,16 @@ internal suspend fun openFileParent(
                 preferMediaStore = prefers,
                 fromHistory = fromHistory,
                 fromLibrary = fromLibrary,
+                backToUpper = backToUpper,
             )
         }
         is LocalHistoryTarget.SmbFile -> {
             val source = withIOContext { SmbRepository.load(target.sourceId) } ?: return false
-            openSmbBrowseDir(source.id, parentRelativeOfFile(target.remotePath), fromHistory, fromLibrary)
+            openSmbBrowseDir(source.id, parentRelativeOfFile(target.remotePath), fromHistory, fromLibrary, backToUpper = backToUpper)
         }
         is LocalHistoryTarget.WebDavFile -> {
             val source = withIOContext { WebDavRepository.load(target.sourceId) } ?: return false
-            openWebDavBrowseDir(source.id, parentRelativeOfFile(target.remotePath), fromHistory, fromLibrary)
+            openWebDavBrowseDir(source.id, parentRelativeOfFile(target.remotePath), fromHistory, fromLibrary, backToUpper = backToUpper)
         }
         else -> return false
     }

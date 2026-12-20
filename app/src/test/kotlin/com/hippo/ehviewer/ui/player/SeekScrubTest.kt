@@ -10,7 +10,6 @@ class SeekScrubTest {
         val movie = 20 * 60_000L
         assertEquals(60_000L, SCRUB_WINDOW_PORTRAIT_MS)
         assertEquals(120_000L, SCRUB_WINDOW_LANDSCAPE_MS)
-        // Upstream 1.14.11 ships 2/3-minute tablet windows; the old assertions still used 3/4.
         assertEquals(120_000L, SCRUB_WINDOW_TABLET_PORTRAIT_MS)
         assertEquals(180_000L, SCRUB_WINDOW_TABLET_LANDSCAPE_MS)
         assertEquals(SCRUB_WINDOW_PORTRAIT_MS, scrubWindowMs(viewWidthPx = 1080, viewHeightPx = 1920))

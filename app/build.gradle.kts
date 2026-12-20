@@ -75,20 +75,19 @@ android {
         commandLine = "git log -1 --format=%ct".split(' ')
     }.standardOutput.asText.get().trim() else "0"
 
-    val repoName = if (sourceHasGit) providers.exec {
-        commandLine = "git remote get-url origin".split(' ')
-    }.standardOutput.asText.get().trim().removePrefix("https://github.com/").removePrefix("git@github.com:")
-        .removeSuffix(".git") else "zmz125000/LocalViewer"
+    // Custom APKs must update from the matching package/signing family,
+    // independently of local Git remote names or source archive builds.
+    val repoName = "liangcheng060126-spec/LocalViewer"
 
     val snapshot = !hasProperty("release")
 
     defaultConfig {
         applicationId = "moe.tarsin.localviewer"
-        versionCode = 51
+        versionCode = 52
         versionName = if (snapshot) {
-            "1.14.17.1-SNAPSHOT"
+            "1.14.19.1-SNAPSHOT"
         } else {
-            "1.14.17.1"
+            "1.14.19.1"
         }
         buildConfigField("boolean", "SNAPSHOT", "$snapshot")
         buildConfigField("boolean", "JXL_ENCODER_ENABLED", "$jxlEncoderEnabled")
@@ -100,8 +99,8 @@ android {
             }
         }
         buildConfigField("String", "RAW_VERSION_NAME", "\"$versionName\"")
-        // Local patch revisions track the same official release for update checks.
-        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.17\"")
+        // Retain upstream provenance separately from the custom update version.
+        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.19\"")
         buildConfigField("String", "COMMIT_SHA", "\"$commitSha\"")
         buildConfigField("long", "COMMIT_TIME", commitTime)
         buildConfigField("String", "REPO_NAME", "\"$repoName\"")

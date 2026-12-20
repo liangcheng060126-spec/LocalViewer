@@ -15,18 +15,14 @@ import com.hippo.ehviewer.library.LocalHistory
 internal object HistoryListMemory {
     private val gate = Any()
     private var sourceRef: List<*> = emptyList<GalleryInfo>()
-    private var loadedFlag = false
     private var prepared: HistoryListBuild<*>? = null
 
     /** List/grid scroll across tab switches (History nav entry is destroyed on leave). */
     private val scroll = mutableMapOf<String, HistoryScrollPosition>()
 
-    val loaded: Boolean get() = synchronized(gate) { loadedFlag }
-
     fun store(list: List<*>) {
         synchronized(gate) {
             sourceRef = list
-            loadedFlag = true
         }
     }
 
@@ -76,7 +72,6 @@ internal object HistoryListMemory {
     fun resetForTest() {
         synchronized(gate) {
             sourceRef = emptyList<GalleryInfo>()
-            loadedFlag = false
             prepared = null
             scroll.clear()
         }
@@ -91,6 +86,7 @@ internal data class HistoryListKey(
     val keyword: String,
     val section: HistorySection,
     val listingMode: HistoryListingMode,
+    val defaultMask: Int = HistorySection.defaultMask,
 )
 
 internal data class HistoryListBuild<T : GalleryInfo>(
@@ -118,8 +114,8 @@ internal fun <T : GalleryInfo> buildHistoryList(source: List<T>, key: HistoryLis
     val shown = filterHistoryFileItems(
         files,
         key.section,
-        allTypes = key.keyword.isNotEmpty(),
         listingMode = key.listingMode,
+        defaultMask = key.defaultMask,
     )
     return HistoryListBuild(
         source = source,

@@ -2,22 +2,32 @@ package com.hippo.ehviewer.ui.screen
 
 import com.ehviewer.core.database.model.GalleryEntity
 import com.ehviewer.core.model.GalleryInfo
+import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC
 import com.hippo.ehviewer.library.HistoryHidePersist
 import com.hippo.ehviewer.library.HistoryListingMode
 import com.hippo.ehviewer.library.LocalHistory
 
 /** History file/gallery filter ([Settings.historySection]). Directory pins are not filtered. */
-enum class HistorySection(val prefValue: Int) {
-    Media(0),
-    Documents(1),
+enum class HistorySection(val prefValue: Int, val label: Int) {
+    Media(0, R.string.history_filter_default),
+    Gallery(3, R.string.history_filter_gallery),
+    Video(4, R.string.history_filter_video),
+    Music(5, R.string.history_filter_music),
+    Documents(1, R.string.history_filter_ebook),
+    File(6, R.string.history_filter_file),
+    All(2, R.string.history_filter_all),
     ;
 
+    val bit get() = 1 shl prefValue
+
     companion object {
-        fun fromPref(value: Int): HistorySection = when (value) {
-            Documents.prefValue -> Documents
-            else -> Media
-        }
+        val categories = entries.filter { it != Media && it != All }
+        val defaultMask = Gallery.bit or Video.bit or Music.bit or File.bit
+        val allMask = categories.fold(0) { mask, section -> mask or section.bit }
+
+        fun fromPref(value: Int): HistorySection = entries.firstOrNull { it.prefValue == value } ?: Media
     }
 }
 
@@ -25,8 +35,8 @@ enum class HistorySection(val prefValue: Int) {
 fun toggleHistorySection() {
     if (HistoryListingMode.fromPref(Settings.historyListingMode.value) == HistoryListingMode.Omni) return
     Settings.historySection.value = when (HistorySection.fromPref(Settings.historySection.value)) {
-        HistorySection.Media -> HistorySection.Documents.prefValue
         HistorySection.Documents -> HistorySection.Media.prefValue
+        else -> HistorySection.Documents.prefValue
     }
 }
 
@@ -98,14 +108,18 @@ fun <T : GalleryInfo> filterHistoryFileItems(
     section: HistorySection,
     allTypes: Boolean = false,
     listingMode: HistoryListingMode = HistoryListingMode.Pdf,
-): List<T> = if (allTypes || listingMode == HistoryListingMode.Omni) {
-    items
-} else {
-    items.filter { info ->
-        LocalHistory.matchesHistorySection(
-            info,
-            documents = section == HistorySection.Documents,
-            listingMode = listingMode,
-        )
-    }
+    defaultMask: Int = HistorySection.defaultMask,
+): List<T> {
+    if (allTypes || section == HistorySection.All || listingMode == HistoryListingMode.Omni) return items
+    val mask = if (section == HistorySection.Media) defaultMask else section.bit
+    if (mask == HistorySection.allMask) return items
+    return items.filter { historyFileType(it, listingMode).bit and mask != 0 }
+}
+
+private fun historyFileType(info: GalleryInfo, mode: HistoryListingMode): HistorySection = when {
+    info.category == HISTORY_FILE_CATEGORY_MUSIC -> HistorySection.Music
+    LocalHistory.isHistoryVideo(info) -> HistorySection.Video
+    LocalHistory.matchesHistorySection(info, documents = true, listingMode = mode) -> HistorySection.Documents
+    LocalHistory.isGallery(info) || LocalHistory.isHistoryGalleryEbook(info) -> HistorySection.Gallery
+    else -> HistorySection.File
 }
