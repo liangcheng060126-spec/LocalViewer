@@ -36,6 +36,10 @@ internal fun <T : BrowseVisibility, F : T> LazyGridScope.browseFolderSections(
     directories: List<T>,
     galleries: List<T>,
     videos: List<T>,
+    discs: List<com.hippo.ehviewer.ui.player.VideoDisc>,
+    discCover: (String) -> DiscCover?,
+    discOverflow: (com.hippo.ehviewer.ui.player.VideoDisc) -> com.hippo.ehviewer.ui.main.BrowseOverflowActions,
+    openDisc: (com.hippo.ehviewer.ui.player.VideoDisc) -> Unit,
     documents: List<T>,
     collapsed: Set<BrowseFolderSection>,
     toggle: (BrowseFolderSection) -> Unit,
@@ -79,7 +83,14 @@ internal fun <T : BrowseVisibility, F : T> LazyGridScope.browseFolderSections(
         }
     }
 
-    fun videosSection() = section(BrowseFolderSection.Videos, "hdr-vid", R.string.browse_videos, videos)
+    fun videosSection() {
+        if (videos.isEmpty() && discs.isEmpty()) return
+        if (!header(BrowseFolderSection.Videos, "hdr-vid", R.string.browse_videos)) return
+        items(discs, key = { "disc-${it.root.identity}" }) {
+            DiscCell(it, grid, openDisc, discOverflow(it), discCover(it.name), Modifier.thenIf(animateItems) { animateItem() })
+        }
+        items(videos, key = key) { render(it, grid, false, Modifier.thenIf(animateItems) { animateItem() }) }
+    }
 
     section(BrowseFolderSection.Directories, "hdr-dirs", R.string.browse_directories, directories)
     if (music.awaitingInitialSort) return followsGrid

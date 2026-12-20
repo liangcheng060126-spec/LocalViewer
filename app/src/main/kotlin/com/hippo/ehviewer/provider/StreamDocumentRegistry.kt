@@ -42,7 +42,10 @@ object StreamDocumentRegistry {
         @Volatile var lastAccessMs: Long = SystemClock.elapsedRealtime(),
         /** Live [StreamDocumentProvider.openFile] proxy FDs for this token. */
         val openCount: AtomicInteger = AtomicInteger(0),
-    )
+    ) {
+        @Volatile
+        internal var videoChapters: com.hippo.ehviewer.ui.player.MatroskaChapters? = null
+    }
 
     private val entries = ConcurrentHashMap<String, Entry>()
 

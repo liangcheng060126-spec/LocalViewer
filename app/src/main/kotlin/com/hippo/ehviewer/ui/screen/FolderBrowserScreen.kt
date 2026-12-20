@@ -1,8 +1,5 @@
 package com.hippo.ehviewer.ui.screen
 
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Process
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.fadeIn
@@ -74,6 +71,7 @@ import com.ehviewer.core.ui.component.FastScrollLazyVerticalGrid
 import com.ehviewer.core.ui.util.thenIf
 import com.ehviewer.core.util.launch
 import com.ehviewer.core.util.launchIO
+import com.ehviewer.core.util.launchUI
 import com.ehviewer.core.util.withIOContext
 import com.ehviewer.core.util.withUIContext
 import com.hippo.ehviewer.EhDB
@@ -107,7 +105,6 @@ import com.hippo.ehviewer.library.MediaStoreFs
 import com.hippo.ehviewer.library.MediaStorePathQuery
 import com.hippo.ehviewer.library.MediaStoreWatch
 import com.hippo.ehviewer.library.ReaderGalleryPlaylist
-import com.hippo.ehviewer.library.SavedExplorerPaths
 import com.hippo.ehviewer.library.TransferLocation
 import com.hippo.ehviewer.library.VideoThumbnail
 import com.hippo.ehviewer.library.VideoThumbnailSource
@@ -133,10 +130,6 @@ import com.hippo.ehviewer.library.localBrowseVirtual
 import com.hippo.ehviewer.library.materializeLocalEntries
 import com.hippo.ehviewer.library.mimeTypeForFileName
 import com.hippo.ehviewer.library.naturalCompare
-import com.ehviewer.core.files.toUri
-import com.hippo.ehviewer.library.isMediaStorePath
-import com.hippo.ehviewer.library.mediaStoreRelativeDir
-import com.hippo.ehviewer.library.tryConvertSafPathToMediaStore
 import com.hippo.ehviewer.library.resolveBrowsePath
 import com.hippo.ehviewer.library.resolveRelative
 import com.hippo.ehviewer.library.safFolderLabel
@@ -207,6 +200,8 @@ import com.hippo.ehviewer.ui.music.rememberMusicFolder
 import com.hippo.ehviewer.ui.navToLocalFolderReader
 import com.hippo.ehviewer.ui.navToLocalZipFolderReader
 import com.hippo.ehviewer.ui.navToReader
+import com.hippo.ehviewer.ui.player.DiscBrowser
+import com.hippo.ehviewer.ui.player.InternalVideoSource
 import com.hippo.ehviewer.ui.reader.ReaderScreenArgs
 import com.hippo.ehviewer.ui.reader.convertLocalStill
 import com.hippo.ehviewer.ui.reader.exportStillToDirectory
@@ -334,8 +329,47 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
     val videoFolder = virtual == BrowseVirtualKind.VideoFolder
     val photoGridMode by Settings.photoGridMode.collectAsState()
     val browseZipAsDir by Settings.browseZipAsDir.collectAsState()
+
+    /** Path the current [entries] belong to — avoids showing the wrong dir during reload. */
+    var listedPath by remember { mutableStateOf<String?>(null) }
+    val visibleEntries = remember(displayEntries, folderId, manualHiddenKeys) {
+        displayEntries.withManualHidden(folderId, manualHiddenKeys)
+    }
+    var scanningDiscs by remember(folderId) { mutableStateOf(false) }
+    val discEntries = remember(visibleEntries, contentMode, showHiddenFiles, showVirtualGalleries) {
+        if (contentMode == BrowseContentMode.Music && showVirtualGalleries) {
+            visibleEntries + visibleEntries.filterByContentMode(contentMode, showHiddenFiles)
+                .filterIsInstance<BrowseEntry.RegularFile>().filter { it.promotedMusic != null && it.name.endsWith(".iso", true) }
+        } else {
+            visibleEntries
+        }
+    }
+    val scannedDiscs = rememberVideoDiscs(
+        discEntries,
+        stack.lastOrNull()?.let { com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey("local", it.rootId, it.relativePath) },
+        contentMode,
+        virtual == BrowseVirtualKind.None && listedPath == stack.lastOrNull()?.path && stack.lastOrNull()?.isZipBrowse == false,
+        showHiddenFiles,
+        onScanning = { scanningDiscs = it },
+    ) { entry ->
+        com.hippo.ehviewer.ui.player.InternalVideoSource.Local(
+            when (entry) {
+                is BrowseEntry.Directory -> entry.path
+                is BrowseEntry.RegularFile -> entry.path
+                is BrowseEntry.VideoFile -> entry.path
+                else -> error("Unexpected disc source")
+            }.toString(),
+        )
+    }
+    val discs = scannedDiscs.videos.filter { it.name.contains(search.keyword.trim(), ignoreCase = true) }
+    val discNames = discs.mapTo(mutableSetOf()) { it.name }
+    val allowFolderFallback = filterPreview.explicitMode != contentMode && discs.isEmpty() && scannedDiscs.ready
     val filteredResult = remember(
-        displayEntries,
+        visibleEntries,
+        discNames,
+        scannedDiscs.sacds,
+        scannedDiscs.pendingIsos,
+        allowFolderFallback,
         search.keyword,
         contentMode,
         showSmallGalleries,
@@ -348,7 +382,13 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         virtual,
     ) {
         val liveSearch = search.keyword.trim().isNotEmpty()
-        val taggedEntries = displayEntries.withManualHidden(folderId, manualHiddenKeys)
+        val taggedEntries = visibleEntries.map { entry ->
+            if (entry is BrowseEntry.VideoFile && scannedDiscs.asFile(entry.relativeName, contentMode, discNames)) {
+                BrowseEntry.RegularFile(entry.name, entry.path, entry.size, entry.lastModifiedMs, entry.hidden, entry.manualHidden, entry.virtual)
+            } else {
+                entry
+            }
+        }
         val result = when (virtual) {
             BrowseVirtualKind.PhotoGrid ->
                 BrowseFilteredEntries(
@@ -388,6 +428,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
             BrowseVirtualKind.None,
             ->
                 taggedEntries.filterByContentModeWithFolderFallback(
+                    allowFolderFallback = allowFolderFallback,
                     mode = contentMode,
                     showHidden = showHiddenFiles,
                     showVirtualGalleries = showVirtualGalleries,
@@ -399,6 +440,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         }
         BrowseFilteredEntries(
             result.entries.filterByBrowseSearch(search.keyword) { it.name }.mapNotNull { entry ->
+                if (result.effectiveMode == BrowseContentMode.Music && entry is BrowseEntry.RegularFile && !scannedDiscs.allowMusic(entry)) return@mapNotNull null
                 val origin = (entry as? BrowseEntry.RegularFile)?.promotedMusic ?: return@mapNotNull entry
                 if (folderId == null || !com.hippo.ehviewer.library.BrowseManualHidePersist.isHiddenUnderFolder(folderId, "${origin.folder}/${entry.name}", manualHiddenKeys)) {
                     entry
@@ -448,8 +490,6 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         }
     }
 
-    /** Path the current [entries] belong to — avoids showing the wrong dir during reload. */
-    var listedPath by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1177,26 +1217,17 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         updateStack(next)
     }
 
-    fun openLocalFolderInNewTab(name: String, path: okio.Path, relativeName: String, switchTo: Boolean = false) {
+    fun openLocalFolderInNewTab(name: String, path: okio.Path, relativeName: String) {
         val next = childStack(name, path, relativeName) ?: return
         ExplorerWindows.openLocalInBackground(
             next,
             next.first().title,
         )
-        if (switchTo) {
-            val frame = next.last()
-            ExplorerWindows.windowOnPath(ExplorerWindows.Kind.Local, frame.rootId, displayRelative(frame))
-                ?.let { ExplorerWindows.activateFolderTab(it) }
-        }
     }
 
-    fun saveLocalFolderToPaths(name: String, path: okio.Path, relativeName: String) {
+    fun saveLocalFolderToPaths(name: String, path: okio.Path, relativeName: String, pressedFolder: BrowseEntry.Directory? = null) {
         val frame = childStack(name, path, relativeName)?.lastOrNull() ?: return
-        SavedExplorerPaths.remember(
-            ExplorerWindows.Kind.Local,
-            frame.rootId,
-            displayRelative(frame),
-        )
+        launchUI { context.saveExplorerPath(ExplorerWindows.Kind.Local, frame.rootId, displayRelative(frame), name, pressedFolder) }
     }
 
     /** Path of [path] relative to the current listing, for overflow Open folder. */
@@ -1368,7 +1399,13 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
     }
 
     val hideBackToFab by Settings.hideBackToFab.collectAsState()
+    var openedDisc by remember(folderId, virtual, contentMode) { mutableStateOf<DiscBrowser?>(null) }
+    val disc = openedDisc
     fun onTopBarBack() {
+        if (disc != null) {
+            openedDisc = disc.parent
+            return
+        }
         if (musicAlbum != null) {
             musicAlbum = null
             return
@@ -2271,6 +2308,8 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         launchIO {
             recordCurrentBrowseFolderHistory(actualName)
             LocalHistory.recordLocalFile(pathStr, title = actualName)
+        }
+        launchIO {
             try {
                 OpenFileExternally.playLocal(
                     context,
@@ -2733,34 +2772,6 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         com.hippo.ehviewer.library.localFolderRemovalPath(path.toString(), relative, stack.lastOrNull()?.zipInnerRel, gallery, browseZipAsDir),
     )
 
-    val grantedFolder = stack.lastOrNull()?.path?.toPath()
-    val mediaFolder = remember(grantedFolder) {
-        grantedFolder?.let { folder ->
-            runCatching {
-                val mediaPath = tryConvertSafPathToMediaStore(folder) ?: return@runCatching null
-                val flags = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                if (context.checkUriPermission(folder.toUri(), Process.myPid(), Process.myUid(), flags) == PackageManager.PERMISSION_GRANTED) {
-                    mediaPath
-                } else null
-            }.getOrNull()
-        }
-    }
-    fun localFileRemovalSource(path: okio.Path): TransferLocation {
-        val authorizedPath = if (path.isMediaStorePath() && grantedFolder != null && mediaFolder != null) {
-            val base = mediaFolder.mediaStoreRelativeDir().trim('/')
-            val file = path.mediaStoreRelativeDir().trim('/')
-            val relative = when {
-                base.isEmpty() && !file.startsWith("@volume-") -> file
-                base.isNotEmpty() && file.startsWith("$base/") -> file.removePrefix("$base/")
-                else -> ""
-            }
-            if (relative.isNotEmpty() && relative.split('/').none { it == "." || it == ".." }) {
-                grantedFolder.resolveRelative(relative)
-            } else path
-        } else path
-        return TransferLocation(ExplorerWindows.Kind.Local, 0L, authorizedPath.toString())
-    }
-
     fun dirOverflow(dir: BrowseEntry.Directory) = BrowseOverflowActions(
         kind = BrowseOverflowKind.Common,
         favorited = isDirFavorite(dir),
@@ -2918,7 +2929,6 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
             )
         },
         shortcut = localShortcut(relativeName, false, path.name),
-        removalSource = localFileRemovalSource(path),
         onUnsupported = { notSupportedAction() },
         recordOpen = { recordFileOpened(path) },
     ).selectable(
@@ -3031,7 +3041,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                 sizeBytes = sizeBytes,
                 lastModifiedMs = lastModifiedMs,
             ),
-        ).copy(removalSource = localFileRemovalSource(path), recordOpen = { recordFileOpened(path) }).manualHideable(folderId, relativeName, manualHiddenKeys)
+        ).copy(recordOpen = { recordFileOpened(path) }).manualHideable(folderId, relativeName, manualHiddenKeys)
     }
 
     Scaffold(
@@ -3043,7 +3053,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                         if (search.active) {
                             BrowseTopBarSearchField(state = search, hint = searchHint)
                         } else {
-                            BrowseTopBarFolderTitle(musicAlbum?.title ?: title, onClick = scrollToTop::scroll)
+                            BrowseTopBarFolderTitle(disc?.name ?: musicAlbum?.title ?: title, onClick = scrollToTop::scroll)
                         }
                     },
                     windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top),
@@ -3129,7 +3139,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
         CompositionLocalProvider(LocalSquareGridModeOverride provides effectiveSquareGridMode) {
             var scanningMusic by remember(folderId) { mutableStateOf(false) }
             PullToRefreshBox(
-                isRefreshing = refreshing || loading || scanningMusic,
+                isRefreshing = refreshing || loading || scanningMusic || scanningDiscs,
                 onRefresh = {
                     launch {
                         refreshing = true
@@ -3169,7 +3179,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                             }
                         }
                     }
-                    loading && (displayEntries.isEmpty() || listedPath != currentPath) -> {
+                    !scannedDiscs.ready || (loading && (displayEntries.isEmpty() || listedPath != currentPath)) -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularWavyProgressIndicator()
                         }
@@ -3180,7 +3190,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                     displayEntries.isEmpty() && searchHits.isEmpty() && !searching -> {
                         BrowseEmptyHint(stringResource(R.string.folder_empty))
                     }
-                    filteredEntries.isEmpty() && searchHits.isEmpty() && !searching &&
+                    discs.isEmpty() && filteredEntries.isEmpty() && searchHits.isEmpty() && !searching &&
                         search.submittedKeyword.isEmpty() -> {
                         BrowseEmptyHint(stringResource(R.string.folder_empty))
                     }
@@ -3198,8 +3208,9 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                         val browseSortMode = BrowseSortMode.fromPref(browseSortModePref)
                         val browseSortAscending by Settings.browseSortAscending.collectAsState()
                         val autoMode = effectiveContentMode == BrowseContentMode.Auto
-                        val sections = remember(filteredEntries, effectiveContentMode) {
-                            filteredEntries.toBrowseSections(effectiveContentMode)
+                        val sections = remember(filteredEntries, effectiveContentMode, discNames) {
+                            val rows = if (discNames.isEmpty()) filteredEntries else filteredEntries.filterNot { it.inDisc(discNames) }
+                            rows.toBrowseSections(effectiveContentMode)
                         }
                         // Folder listing follows the folder-view Name/Date/Size setting.
                         val dirsRaw = sections.directories
@@ -3306,7 +3317,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                         val music = rememberMusicFolder(
                             onScanning = { scanningMusic = it },
                             folderKey = stack.lastOrNull()?.let { com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey("local", it.rootId, it.relativePath) },
-                            files = if (stack.lastOrNull()?.isZipBrowse == true) emptyList() else files,
+                            files = if (stack.lastOrNull()?.isZipBrowse == true) emptyList() else files.filter { scannedDiscs.allowMusic(it) },
                             fileListing = effectiveContentMode == BrowseContentMode.Folder,
                             musicMode = effectiveContentMode == BrowseContentMode.Music,
                             group = (autoMode || effectiveContentMode == BrowseContentMode.Music) && !folderSelect.selecting,
@@ -3338,6 +3349,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                             }
                         }
                         val album = musicAlbum
+                        BackHandler(enabled = disc != null) { openedDisc = disc?.parent }
                         BackHandler(enabled = album != null) { musicAlbum = null }
                         val visibleFiles = files.filterNot { it in music.tracks }
                         val musicFiles = music.musicFiles
@@ -3384,7 +3396,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                         modifier = itemMod,
                                         name = entry.name,
                                         onClick = { enterDir(entry, fromSearch = fromSearch) },
-                                        onLongClick = { openLocalFolderInNewTab(entry.name, entry.path, entry.relativeName, switchTo = true) },
+                                        onLongClick = { saveLocalFolderToPaths(entry.name, entry.path, entry.relativeName, pressedFolder = entry) },
                                         showFavoriteStar = isDirFavorite(entry),
                                         cover = entry.coverPath?.let { directoryBrowseCover(it) },
                                         showFolderThumb = browseFolderThumbs,
@@ -3395,7 +3407,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                         modifier = itemMod,
                                         name = entry.name,
                                         onClick = { enterDir(entry, fromSearch = fromSearch) },
-                                        onLongClick = { openLocalFolderInNewTab(entry.name, entry.path, entry.relativeName, switchTo = true) },
+                                        onLongClick = { saveLocalFolderToPaths(entry.name, entry.path, entry.relativeName, pressedFolder = entry) },
                                         cover = entry.coverPath?.let { directoryBrowseCover(it) },
                                         showFolderThumb = browseFolderThumbs,
                                         lastModifiedMs = entry.lastModifiedMs,
@@ -3506,6 +3518,11 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                     )
                                 }
                                 is BrowseEntry.RegularFile -> {
+                                    val browseIso: (() -> Unit)? = if (entry.name.endsWith(".iso", true)) {
+                                        { openedDisc = DiscBrowser(InternalVideoSource.Local(entry.path.toString())) }
+                                    } else {
+                                        null
+                                    }
                                     val isImage = isImageFileName(entry.name.substringAfterLast('/'))
                                     val song = music.tracks[entry]
                                     if (song != null) {
@@ -3531,7 +3548,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                                 cover = BrowseCover.Local(entry.path),
                                                 showPhotoThumb = true,
                                                 onClick = { openFolderImage(entry) },
-                                                onLongClick = { openExternalFile(entry.path) },
+                                                onLongClick = browseIso ?: { openExternalFile(entry.path) },
                                                 overflow = fileOverflow(
                                                     entry.path,
                                                     entry.name,
@@ -3544,7 +3561,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                                 modifier = itemMod,
                                                 name = entry.name,
                                                 onClick = { openListedFile(entry.path) },
-                                                onLongClick = { openExternalFile(entry.path) },
+                                                onLongClick = browseIso ?: { openExternalFile(entry.path) },
                                                 overflow = fileOverflow(
                                                     entry.path,
                                                     entry.name,
@@ -3566,7 +3583,7 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                                     openListedFile(entry.path)
                                                 }
                                             },
-                                            onLongClick = { openExternalFile(entry.path) },
+                                            onLongClick = browseIso ?: { openExternalFile(entry.path) },
                                             fileName = entry.name,
                                             sizeBytes = entry.size,
                                             lastModifiedMs = entry.lastModifiedMs,
@@ -3653,11 +3670,26 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                             }
                         }
 
+                        val discDirs = remember(visibleEntries, discs.isEmpty()) {
+                            if (discs.isEmpty()) emptyMap() else visibleEntries.filterIsInstance<BrowseEntry.Directory>().associateBy { it.relativeName }
+                        }
                         fun LazyGridScope.contentSections(grid: Boolean): Boolean = browseFolderSections(
                             grid = grid,
                             music = music,
                             mode = effectiveContentMode,
                             openAlbum = { musicAlbum = it },
+                            discs = discs,
+                            discCover = { name ->
+                                if (browseFolderThumbs) discDirs[name]?.let { dir -> DiscCover(dir.coverPath?.let { directoryBrowseCover(it) }) } else null
+                            },
+                            discOverflow = { item ->
+                                if (item.name.endsWith(".iso", true)) {
+                                    fileOverflow((item.root as com.hippo.ehviewer.ui.player.InternalVideoSource.Local).path.toPath(), item.name, item.lookup?.size ?: 0L, item.lookup?.modified ?: 0L)
+                                } else {
+                                    dirOverflow(discDirs.getValue(item.name))
+                                }
+                            },
+                            openDisc = { openedDisc = DiscBrowser(it) },
                             albumPicks = ::picksFor,
                             directories = dirs,
                             galleries = galleries,
@@ -3781,6 +3813,11 @@ fun AnimatedVisibilityScope.FolderBrowserScreen(
                                         ),
                                     )
                                 }
+                            }
+                        } else if (disc != null) {
+                            DiscFileList(disc, Modifier.nestedScroll(scrollBehavior.nestedScrollConnection).fillMaxSize(), { openedDisc = it }) {
+                                openedDisc = null
+                                musicAlbum = it
                             }
                         } else if (album != null) {
                             val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
@@ -3951,7 +3988,10 @@ internal fun rememberBrowseListState(pathKey: String, listMode: Int): LazyListSt
 
 @Composable
 internal fun rememberBrowseGridState(pathKey: String, listMode: Int): LazyGridState {
-    val state = remember(pathKey, listMode) {
+    // Key LazyGridState on pathKey only (not filter-specific listMode) so switching
+    // content filters within the same folder/layout preserves LazyLayoutItemAnimator
+    // and keeps Modifier.animateItem() working.
+    val state = remember(pathKey) {
         val saved = BrowseSession.localScroll(pathKey, listMode)
         LazyGridState(saved?.index ?: 0, saved?.offset ?: 0)
     }
@@ -3966,10 +4006,14 @@ internal fun rememberBrowseGridState(pathKey: String, listMode: Int): LazyGridSt
         }
     }
     LaunchedEffect(pathKey, listMode, state) {
-        val saved = BrowseSession.localScroll(pathKey, listMode) ?: return@LaunchedEffect
-        snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
-        val max = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-        state.scrollToItem(saved.index.coerceIn(0, max), saved.offset)
+        val saved = BrowseSession.localScroll(pathKey, listMode)
+        if (saved != null) {
+            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
+            val max = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            state.scrollToItem(saved.index.coerceIn(0, max), saved.offset)
+        } else if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) {
+            state.scrollToItem(0, 0)
+        }
     }
     return state
 }
@@ -4089,7 +4133,7 @@ internal fun rememberSmbBrowseGridState(
     listMode: Int,
 ): LazyGridState {
     val pathKey = "$sourceId|$relativeDir"
-    val state = remember(pathKey, listMode) {
+    val state = remember(pathKey) {
         val saved = BrowseSession.smbScroll(sourceId, relativeDir, listMode)
         LazyGridState(saved?.index ?: 0, saved?.offset ?: 0)
     }
@@ -4105,10 +4149,14 @@ internal fun rememberSmbBrowseGridState(
         }
     }
     LaunchedEffect(pathKey, listMode, state) {
-        val saved = BrowseSession.smbScroll(sourceId, relativeDir, listMode) ?: return@LaunchedEffect
-        snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
-        val max = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-        state.scrollToItem(saved.index.coerceIn(0, max), saved.offset)
+        val saved = BrowseSession.smbScroll(sourceId, relativeDir, listMode)
+        if (saved != null) {
+            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
+            val max = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            state.scrollToItem(saved.index.coerceIn(0, max), saved.offset)
+        } else if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) {
+            state.scrollToItem(0, 0)
+        }
     }
     return state
 }

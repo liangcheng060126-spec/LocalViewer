@@ -101,7 +101,6 @@ import com.ehviewer.core.util.withIOContext
 import com.ehviewer.core.util.withUIContext
 import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.Settings
-import com.hippo.ehviewer.asMutableState
 import com.hippo.ehviewer.coil.CoverThumb
 import com.hippo.ehviewer.collectAsState
 import com.hippo.ehviewer.library.ArchiveCoverCache
@@ -306,7 +305,7 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
     val libraryRecentOpen by Settings.libraryRecentOpen.collectAsState()
     val librarySortModePref by Settings.librarySortMode.collectAsState()
     val librarySortMode = LibrarySortMode.fromPref(librarySortModePref)
-    var librarySectionPref by Settings.librarySection.asMutableState()
+    val librarySectionPref by Settings.librarySection.collectAsState()
     val librarySection = LibrarySection.fromPref(librarySectionPref)
     val libraryVideoModePref by Settings.libraryVideoMode.collectAsState()
     val libraryVideoMode = LibraryVideoMode.fromPref(libraryVideoModePref)
@@ -440,8 +439,10 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
         BrowseManualHidePersist.isPathHidden(folder, manualHiddenItems) || BrowseHiddenRegistry.isPathHidden(folder)
 
     fun hiddenGallery(gallery: LocalGalleryEntity) = indicatorMode == Settings.HIDDEN_INDICATOR_ALL &&
-        (BrowseManualHidePersist.isLocalGalleryHidden(gallery, manualHiddenItems) ||
-            hiddenPath(BrowseFolderId.local(gallery.rootId, gallery.relativePath)))
+        (
+            BrowseManualHidePersist.isLocalGalleryHidden(gallery, manualHiddenItems) ||
+                hiddenPath(BrowseFolderId.local(gallery.rootId, gallery.relativePath))
+            )
 
     fun hiddenFavorite(fav: FavoriteBrowseSource) = indicatorMode == Settings.HIDDEN_INDICATOR_ALL && when (fav) {
         is FavoriteBrowseSource.Gallery -> hiddenGallery(fav.gallery)
@@ -714,8 +715,8 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
             .map { it.contentPath }
             .ifEmpty { listOf(path) }
         if (keyword.isNotBlank()) launchIO { recordDeviceSearchHistory(keyword) }
+        launchIO { LocalHistory.recordLocalFile(path, title = name) }
         launchIO {
-            LocalHistory.recordLocalFile(path, title = name)
             try {
                 if (inApp) {
                     OpenFileExternally.playLocal(
@@ -1044,7 +1045,10 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
     val musicShowFavorites by Settings.libraryMusicShowFavorites.collectAsState()
     val musicFavoritesExpanded by Settings.libraryMusicFavoritesExpanded.collectAsState()
     val musicFavorites = rememberLibraryStrip(
-        "music-favorites", musicFavoritesExpanded, if (musicShowFavorites && keyword.isBlank()) favorites.size else 0, stripPreviewLimit,
+        "music-favorites",
+        musicFavoritesExpanded,
+        if (musicShowFavorites && keyword.isBlank()) favorites.size else 0,
+        stripPreviewLimit,
     )
     val musicStrip = rememberLibraryStrip("music", musicLocked, if (showMusicStrip) previewIndex?.entries?.size ?: 0 else 0, stripPreviewLimit)
     val artistsStrip = rememberLibraryStrip("artists", artistsLocked, if (showArtistStrip) previewIndex?.artists?.size ?: 0 else 0, stripPreviewLimit)
@@ -1055,7 +1059,6 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
     val switchToMusic by Settings.librarySwitchToMusic.collectAsState()
     TabReselectHandler(LibraryScreenDestination) {
         if (showMusic) {
-            if (switchToMusic) librarySectionPref = LibrarySection.Galleries.prefValue
             showMusic = false
         } else {
             previewAlbum = null
@@ -1074,7 +1077,7 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
         searchBarOffsetY = { searchBarOffsetY },
         leadingIcon = {
             // Standalone library menu: sort / layout / display + startup scan + live update.
-            LibraryViewModeMenu(showMusic = showMusic)
+            LibraryViewModeMenu(showMusic = showMusic, onAddMediaSource = { showAddMediaSource = true })
         },
         trailingIcon = {
             IconButton(
@@ -1109,7 +1112,8 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
                 strip.header(this) { tap, hold ->
                     val player = LocalMusicPlayer.current
                     LibraryHeader(
-                        stringResource(title), tap,
+                        stringResource(title),
+                        tap,
                         onGrouping = { Settings.libraryGroupByAlbum.value = !groupByAlbum },
                         onLongClick = hold,
                         grouped = groupByAlbum,
@@ -1173,7 +1177,11 @@ fun AnimatedVisibilityScope.LibraryScreen(navigator: DestinationsNavigator) = Sc
             items(shown, key = { "recent-${it.gid}" }) { info ->
                 val itemMod = Modifier.thenIf(animateItems) { animateItem() }.hiddenBadge(info.gid in hiddenRecents, grid)
                 LibraryRecentItem(
-                    info, grid, itemMod, showPages, showProgress,
+                    info,
+                    grid,
+                    itemMod,
+                    showPages,
+                    showProgress,
                     open = { openHistoryRecord(context, info, recentQuery) },
                     folder = { openFolderFromHistory(context, info, recentQuery, fromLibrary = true) },
                 )

@@ -2,6 +2,8 @@ package com.hippo.ehviewer.ui.screen
 
 import com.ehviewer.core.model.BaseGalleryInfo
 import com.hippo.ehviewer.library.ExplorerWindows
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_VIDEO
 import com.hippo.ehviewer.library.HistoryListingMode
 import com.hippo.ehviewer.library.LOCAL_ARCHIVE_TOKEN
 import com.hippo.ehviewer.library.LOCAL_BROWSE_TOKEN
@@ -27,6 +29,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HistoryFilterTest {
+    @Test
+    fun taggedPlaybackUsesCategoryEvenWithAmbiguousNames() {
+        for (token in listOf(LOCAL_FILE_TOKEN, SMB_FILE_TOKEN, WEBDAV_FILE_TOKEN)) {
+            val video = item(token, "Clip", "123", HISTORY_FILE_CATEGORY_VIDEO)
+            val album = item(token, "Album.mp4", "song.flac", HISTORY_FILE_CATEGORY_MUSIC)
+            assertTrue(LocalHistory.isHistoryVideo(video))
+            assertFalse(LocalHistory.isHistoryVideo(album))
+            assertFalse(LocalHistory.isHistoryEbook(item(token, "Album.txt", "song.flac", HISTORY_FILE_CATEGORY_MUSIC)))
+            assertEquals(HistorySection.Video, historyFileType(video, HistoryListingMode.Pdf))
+            assertEquals(HistorySection.Music, historyFileType(album, HistoryListingMode.Pdf))
+        }
+    }
+
+    @Test
+    fun genericPlaylistAndTrackRowsBelongToMusic() {
+        val music = listOf(
+            item(LOCAL_FILE_TOKEN, "Album", "/music/album.CUE"),
+            item(SMB_FILE_TOKEN, "Mix", "7\u0000music/mix.m3u8"),
+            item(WEBDAV_FILE_TOKEN, "Song", "7\u0000music/song.flac"),
+        )
+        val file = item(LOCAL_FILE_TOKEN, "notes.bin", "/notes.bin")
+        assertEquals(music, filterHistoryFileItems(music + file, HistorySection.Music))
+        assertEquals(listOf(file), filterHistoryFileItems(music + file, HistorySection.File))
+    }
+
     @Test
     fun uploadResolvesHistoryFilesAndRemoteFolders() = runBlocking {
         for ((kind, tokens) in listOf(
@@ -234,7 +261,19 @@ class HistoryFilterTest {
     }
 
     @Test
-    fun historyTabReusesTheRamListUntilTheViewChanges() {
+    fun headerSurvivesSectionChangesIndependentlyOfFileScroll() {
+        HistoryListMemory.resetForTest()
+        val header = HistoryHeaderPosition(-64, 0, true, 12, 34, 180, HistorySection.Music)
+        HistoryListMemory.saveHeader(1, HistoryListingMode.Omni, header)
+        HistoryListMemory.saveScroll(1, HistorySection.Music, HistoryScrollPosition(9, 12, 1000))
+        HistoryListMemory.saveScroll(1, HistorySection.Video, null)
+        assertEquals(header, HistoryListMemory.header(1, HistoryListingMode.Omni))
+        assertEquals(HistoryHeaderPosition(), HistoryListMemory.header(0, HistoryListingMode.Omni))
+        HistoryListMemory.resetForTest()
+    }
+
+    @Test
+    fun historyTabPreparesAllFiltersTogether() {
         HistoryListMemory.resetForTest()
         val dir = item(LOCAL_BROWSE_TOKEN, "Notes", "/root/Notes")
         val zip = item(LOCAL_ARCHIVE_TOKEN, "pack.cbz", "/comics/pack.cbz")
@@ -250,7 +289,15 @@ class HistoryFilterTest {
         val newer = listOf(dir, zip, txt, item(LOCAL_ARCHIVE_TOKEN, "more.cbz", "/comics/more.cbz"))
         assertSame(first, HistoryListMemory.display(newer, key))
         assertNull(HistoryListMemory.peek(newer, key))
-        assertNull(HistoryListMemory.display(rows, key.copy(section = HistorySection.Documents)))
+        for (section in HistorySection.entries) {
+            val cached = requireNotNull(HistoryListMemory.peek(rows, key.copy(section = section)))
+            assertSame(first.directories, cached.directories)
+            assertSame(first.files, cached.files)
+            assertEquals(filterHistoryFileItems(first.files, section, listingMode = key.listingMode), cached.shownFiles)
+        }
+        assertNull(HistoryListMemory.peek(rows, key.copy(keyword = "notes")))
+        assertNull(HistoryListMemory.peek(rows, key.copy(defaultMask = HistorySection.allMask)))
+        assertNull(HistoryListMemory.peek(rows, key.copy(listingMode = HistoryListingMode.Pdf)))
         assertNull(HistoryListMemory.display(emptyList(), key))
     }
 
@@ -260,7 +307,7 @@ class HistoryFilterTest {
         val files = mapOf(
             HistorySection.Gallery to item(LOCAL_ARCHIVE_TOKEN, "pack.cbz", "/pack.cbz"),
             HistorySection.Video to item(LOCAL_FILE_TOKEN, "clip.mp4", "/clip.mp4"),
-            HistorySection.Music to item(LOCAL_FILE_TOKEN, "Album", "/song.flac", com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC),
+            HistorySection.Music to item(LOCAL_FILE_TOKEN, "Album", "/song.flac", HISTORY_FILE_CATEGORY_MUSIC),
             HistorySection.File to item(LOCAL_FILE_TOKEN, "app.apk", "/app.apk"),
             HistorySection.Documents to item(LOCAL_FILE_TOKEN, "book.pdf", "/book.pdf"),
         )

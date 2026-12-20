@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,10 +27,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -52,6 +55,8 @@ import com.hippo.ehviewer.library.HistoryHidePersist
 import com.hippo.ehviewer.library.browseUseGrid
 import com.hippo.ehviewer.library.naturalCompare
 import com.hippo.ehviewer.ui.main.SquareGridMode
+import com.hippo.ehviewer.ui.showBriefToast
+import kotlinx.coroutines.launch
 
 /** Folder-view UI sort field ([Settings.browseSortMode]). Separate from [LibrarySortMode]. */
 enum class BrowseSortMode(val prefValue: Int) {
@@ -253,6 +258,7 @@ fun rememberSquareGridLockedOff(
 }
 
 internal class BrowseFilterPreview {
+    var explicitMode by mutableStateOf<BrowseContentMode?>(null)
     var mode by mutableStateOf<BrowseContentMode?>(null)
     var hiddenFiles by mutableStateOf<Boolean?>(null)
     var virtualGalleries by mutableStateOf<Boolean?>(null)
@@ -283,7 +289,7 @@ internal fun BrowseViewModeMenu(
     hideContentModes: Boolean = false,
     /**
      * Temporary content-mode override for the current folder (e.g. auto-fallback to Folder
-     * when the active filter hides every file). Shown ticked without mutating saved state.
+     * when the active filter hides every file). A clock identifies a temporary Folder fallback.
      */
     tempContentMode: BrowseContentMode? = null,
     /**
@@ -298,6 +304,7 @@ internal fun BrowseViewModeMenu(
     onEphemeralLayout: ((Boolean) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val toastScope = rememberCoroutineScope()
     val globalLayout by Settings.listMode.collectAsState()
     val layoutMatch = rememberBrowseLayoutMatch(folder, skipAncestorKeys)
     val listMode = layoutMatch?.effective ?: globalLayout
@@ -308,7 +315,9 @@ internal fun BrowseViewModeMenu(
         folder?.let { BrowseModePersist.resolve(it, skipAncestorKeys) }
     }
     val realContentMode = match?.effective ?: BrowseContentMode.fromPref(contentModePref)
-    val contentMode = tempContentMode ?: filterPreview.mode ?: realContentMode
+    val selectedMode = filterPreview.mode ?: realContentMode
+    val contentMode = tempContentMode ?: selectedMode
+    val folderFallback = tempContentMode == BrowseContentMode.Folder && selectedMode != BrowseContentMode.Folder
 
     // Preview an unlocked choice in this folder until the user locks it or closes the menu.
     fun dismissMenu() {
@@ -320,7 +329,7 @@ internal fun BrowseViewModeMenu(
         filterPreview.hiddenFiles = null
         expanded = false
     }
-    val showContentModeLock = tempContentMode == null && match?.showLock == true
+    val showContentModeLock = (tempContentMode == null || folderFallback) && match?.showLock == true
     val squareGridMode = rememberEffectiveSquareGridMode(virtualGalleriesFolder, skipAncestorKeys)
     val squareGridRevision by BrowseSquareGridPersist.revision.collectAsState()
     val squareGridSaved by Settings.persistSquareGrid.collectAsState()
@@ -408,12 +417,14 @@ internal fun BrowseViewModeMenu(
                     ContentModeItem(
                         label = stringResource(label),
                         mark = when {
-                            mode != contentMode -> ModeMark.None
+                            folderFallback && mode == BrowseContentMode.Folder -> ModeMark.Clock
+                            mode != (if (folderFallback) selectedMode else contentMode) -> ModeMark.None
                             showContentModeLock -> ModeMark.Lock
                             tappedMode == mode -> ModeMark.OpenLock
                             else -> ModeMark.Tick
                         },
                         onClick = {
+                            filterPreview.explicitMode = mode
                             if (folder != null) tappedMode = mode
                             if (folder != null && match == null) {
                                 filterPreview.mode = mode
@@ -424,6 +435,7 @@ internal fun BrowseViewModeMenu(
                         onToggleLock = folder?.let { id ->
                             {
                                 tappedMode = mode
+                                filterPreview.explicitMode = mode
                                 filterPreview.mode = null
                                 val locked = BrowseModePersist.longPress(id, mode, skipAncestorKeys)
                                 if (locked && mode == BrowseContentMode.Music) {
@@ -515,13 +527,10 @@ internal fun BrowseViewModeMenu(
             )
             // Tap shows or hides Recent and does not change the lock.
             // Long-press sets the default for a newly opened folder: lock = full list, tick = preview rows.
-            ContentModeItem(
+            LockableMenuItem(
                 label = stringResource(R.string.library_sort_last_open),
-                mark = when {
-                    !browseRecentOpen -> ModeMark.None
-                    browseRecentExpanded -> ModeMark.Lock
-                    else -> ModeMark.Tick
-                },
+                checked = browseRecentOpen,
+                locked = browseRecentExpanded,
                 onClick = { browseRecentOpen = !browseRecentOpen },
                 onToggleLock = {
                     if (!browseRecentOpen || !browseRecentExpanded) {
@@ -535,15 +544,19 @@ internal fun BrowseViewModeMenu(
             // Tap: hide this folder's tree from the History screen, still record it.
             // Long-press: lock, do not record. Long-press again returns to hide-but-record.
             if (historyFolder != null) {
-                ContentModeItem(
+                val context = LocalContext.current
+                LockableMenuItem(
                     label = stringResource(R.string.browse_menu_hide_from_history),
-                    mark = when (historyHideMode) {
-                        HistoryHideMode.Off -> ModeMark.None
-                        HistoryHideMode.Hide -> ModeMark.Tick
-                        HistoryHideMode.NoRecord -> ModeMark.Lock
-                    },
+                    checked = historyHideMode != HistoryHideMode.Off,
+                    locked = historyHideMode == HistoryHideMode.NoRecord,
                     onClick = { HistoryHidePersist.tap(historyFolder) },
-                    onToggleLock = { HistoryHidePersist.longPress(historyFolder) },
+                    onToggleLock = {
+                        val locking = HistoryHidePersist.effective(historyFolder) != HistoryHideMode.NoRecord
+                        HistoryHidePersist.longPress(historyFolder)
+                        if (locking) {
+                            toastScope.launch { context.showBriefToast(context.getString(R.string.browse_history_locked)) }
+                        }
+                    },
                 )
             }
             HorizontalDivider()
@@ -617,7 +630,41 @@ internal fun BrowseViewModeMenu(
     }
 }
 
-private enum class ModeMark { None, Tick, OpenLock, Lock }
+@Composable
+internal fun LockableMenuItem(
+    label: String,
+    checked: Boolean,
+    locked: Boolean,
+    onClick: () -> Unit,
+    onToggleLock: () -> Unit,
+    onLongClick: () -> Unit = onToggleLock,
+) {
+    // Only offer the open lock while editing this row in the current menu.
+    var touched by remember(label) { mutableStateOf(false) }
+    ContentModeItem(
+        label = label,
+        mark = when {
+            !checked -> ModeMark.None
+            locked -> ModeMark.Lock
+            touched -> ModeMark.OpenLock
+            else -> ModeMark.Tick
+        },
+        onClick = {
+            touched = true
+            onClick()
+        },
+        onToggleLock = {
+            touched = true
+            onToggleLock()
+        },
+        onLongClick = {
+            touched = true
+            onLongClick()
+        },
+    )
+}
+
+private enum class ModeMark { None, Tick, Clock, OpenLock, Lock }
 
 @Composable
 private fun ContentModeItem(
@@ -727,6 +774,7 @@ private fun MenuMarkSlot(mark: ModeMark) {
         val icon = when (mark) {
             ModeMark.None -> return@Box
             ModeMark.Tick -> Icons.Default.Check
+            ModeMark.Clock -> Icons.Default.Schedule
             ModeMark.OpenLock -> Icons.Default.LockOpen
             ModeMark.Lock -> Icons.Default.Lock
         }

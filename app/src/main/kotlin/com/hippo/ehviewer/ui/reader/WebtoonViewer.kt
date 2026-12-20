@@ -45,10 +45,10 @@ import me.saket.telephoto.zoomable.OverzoomEffect
 import me.saket.telephoto.zoomable.ZoomLimit
 import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.rememberZoomableState
-import me.saket.telephoto.zoomable.zoomable
 
 @Composable
-fun WebtoonViewer(
+internal fun WebtoonViewer(
+    tapPolicy: ReaderTapPolicy,
     stripState: WebtoonStripState,
     withGaps: Boolean,
     pageLoader: ReaderSession,
@@ -93,8 +93,8 @@ fun WebtoonViewer(
         val edge = if (horizontal) viewportPx.height else viewportPx.width
         (edge * paddingPercent / 100f).toDp()
     }
-    val doubleTap = remember(navigator, onPrevFolder, onNextFolder, onBack, isRtl, viewportSize) {
-        doubleTapAction(
+    val doubleTapListener = remember(navigator, onPrevFolder, onNextFolder, onBack, isRtl, viewportSize) {
+        GalleryDoubleTap(
             isRtl = isRtl,
             getViewportSize = {
                 viewportSize.takeIf { it != Size.Zero } ?: Size.Zero
@@ -105,6 +105,7 @@ fun WebtoonViewer(
             onBack = onBack,
         )
     }
+    val taps = rememberReaderTaps(doubleTapListener, tapPolicy)
 
     // At 1×: pinch only — one-finger drag belongs to WebtoonStrip.
     // When zoomed: pan + pinch so content can be moved; edge pass-through via Telephoto canPan.
@@ -170,6 +171,7 @@ fun WebtoonViewer(
     }
 
     val listModifier = modifier
+        .readerFastTaps(taps, onMenuRegionClick)
         .onGloballyPositioned { viewportBoundsInRoot = it.boundsInRoot() }
         .onSizeChanged { size ->
             if (size != viewportPx) viewportPx = size
@@ -183,7 +185,7 @@ fun WebtoonViewer(
             }
         }
         .then(pressHoldZoom.releaseModifier)
-        .zoomable(
+        .readerZoomable(
             state = zoomableState,
             gestures = gestures,
             onClick = { offset ->
@@ -199,7 +201,7 @@ fun WebtoonViewer(
                         // Index++ = next page. With physical RTL horizontal, that is still scrollRight().
                         // LEFT/RIGHT zones flip in RTL so the left side advances (manga).
                         when (navigator().getAction(Offset(x / w, y / h))) {
-                            NavigationRegion.MENU -> onMenuRegionClick()
+                            NavigationRegion.MENU -> if (taps.listener == null) onMenuRegionClick()
                             NavigationRegion.NEXT -> {
                                 if (horizontal) scrollRight() else scrollDown()
                             }
@@ -224,10 +226,8 @@ fun WebtoonViewer(
                     }
                 }
             },
-            // The outer host owns long-press auto-turn and double-tap stop.
-            // No double-tap recognizer: a single tap advances immediately.
-            onLongClick = null,
-            onDoubleClick = null,
+            onLongClick = pressHoldZoom.onLongClick,
+            taps = taps,
         )
 
     val gap = if (withGaps) 15.dp else 0.dp

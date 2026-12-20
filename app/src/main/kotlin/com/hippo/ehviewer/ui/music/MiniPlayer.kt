@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +105,8 @@ import com.hippo.ehviewer.ui.screen.HistorySection
 import com.hippo.ehviewer.ui.screen.phonePanelWidth
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -151,7 +154,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
         lastQueue = queue
         lastIndex = index
     }
-    BackHandler(enabled = expanded && !docked) { player.expanded = false }
+    BackHandler(enabled = !player.externalOpen && expanded && !docked) { player.expanded = false }
     var shelf by remember(player) { mutableStateOf(false) }
     LaunchedEffect(expanded) { if (!expanded) shelf = false }
     val musicTap = Modifier.clickable(interactionSource = null, indication = null) {
@@ -167,10 +170,30 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
     // Keep each history position when AnimatedContent disposes the inactive tab.
     val historyListState = rememberLazyListState()
     val historyGridState = rememberLazyGridState()
-    val albums by remember { MusicHistory.albums() }.collectAsState(initial = null)
+    val historyLimit = remember { MutableStateFlow(MusicHistory.PAGE_SIZE) }
+    val historyPage = if (player.externalOpen) null else remember { MusicHistory.albumPages(historyLimit) }.collectAsState(initial = null).value
+    val albums = historyPage?.rows
+    val useHistoryGrid by Settings.musicHistoryGrid.collectAsState()
+    historyPage?.takeIf { it.hasMore }?.let { page ->
+        val count = page.rows.size
+        LaunchedEffect(page.limit, count, useHistoryGrid) {
+            if (count > 0) {
+                snapshotFlow {
+                    if (useHistoryGrid) {
+                        val layout = historyGridState.layoutInfo
+                        layout.totalItemsCount == count && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - 20
+                    } else {
+                        val layout = historyListState.layoutInfo
+                        layout.totalItemsCount == count && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - 20
+                    }
+                }.first { it }
+            }
+            historyLimit.value = page.limit + MusicHistory.PAGE_SIZE
+        }
+    }
     val hasHistory = !albums.isNullOrEmpty()
-    LaunchedEffect(albums?.isEmpty(), player.showAlbums) {
-        if (player.showAlbums && albums?.isEmpty() == true) {
+    LaunchedEffect(albums?.isEmpty(), historyPage?.hasMore, player.showAlbums) {
+        if (player.showAlbums && historyPage?.hasMore == false && albums?.isEmpty() == true) {
             player.showAlbums = false
             if (player.queue.isEmpty()) player.expanded = false
         }
@@ -210,7 +233,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
     val tags = key(track) { if (track == null) MusicTags() else rememberTags(track, priority = ProbePriority.Playback) }
     var position by remember(engine) { mutableStateOf(0L) }
     var duration by remember(engine) { mutableStateOf(0L) }
-    fun wantsPlayback() = !player.pausing && engine?.playWhenReady == true && engine.playbackState != Player.STATE_ENDED && engine.playerError == null
+    fun wantsPlayback() = !player.pausing && engine?.playWhenReady == true && engine.playbackState != Player.STATE_ENDED && player.failure == null
     var playing by remember(engine) { mutableStateOf(wantsPlayback()) }
     DisposableEffect(engine) {
         val listener = object : Player.Listener {
@@ -255,8 +278,8 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
         scope.launch {
             try {
                 animate(drag, target, animationSpec = tween(200)) { value, _ -> drag = value }
-                if (target < 0f) player.close()
-                if (target > 0f) {
+                if (target < 0f || (player.externalOpen && target > 0f)) player.close()
+                if (!player.externalOpen && target > 0f) {
                     player.swipeDock()
                     if (!player.docked) panel.close()
                 }
@@ -289,6 +312,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
                 }
             }
             .pointerInput(player) {
+                if (player.externalOpen) return@pointerInput
                 var distance = 0f
                 detectVerticalDragGestures(
                     onDragStart = { distance = 0f },
@@ -322,6 +346,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)) {
             if (track == null) {
+                if (player.externalOpen) return@Column
                 if (player.loadingAlbum || (expanded && !shelf && player.showAlbums && albums == null)) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -381,7 +406,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
                         Modifier.size(48.dp).clip(CircleShape).combinedClickable(
                             role = androidx.compose.ui.semantics.Role.Button,
                             onLongClickLabel = stringResource(R.string.music_clear_playlist),
-                            onLongClick = player::clearPlaylist,
+                            onLongClick = if (player.externalOpen) null else player::clearPlaylist,
                             onClick = {
                                 playing = !playing
                                 if (playing) player.resume() else player.pause()
@@ -427,6 +452,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
                         Text(DateUtils.formatElapsedTime((seek?.toLong() ?: position) / 1000), style = MaterialTheme.typography.bodySmall)
                         Text(DateUtils.formatElapsedTime(duration / 1000), style = MaterialTheme.typography.bodySmall)
                     }
+                    if (player.externalOpen) return@Column
                     AnimatedContent(
                         targetState = if (shelf) {
                             PlayerList.Music
@@ -495,6 +521,7 @@ internal fun MiniPlayer(player: MusicPlayer, modifier: Modifier, docked: Boolean
                     }
                 }
             }
+            if (player.externalOpen) return@Column
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 AlbumButton(player, shelf, hasHistory) { shelf = false }
                 SkipTrackButton(player, forward = false)

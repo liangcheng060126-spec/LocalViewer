@@ -1,22 +1,22 @@
 {
-  "version": "1.14.19",
-  "asset": "https://github.com/zmz125000/LocalViewer/releases/download/1.14.19/LocalViewer-1.14.19-default-universal.apk",
-  "apkSha256": "07f07c9c8190360f4dadcaaa0e8c0e3c90c5a61b1293bca97345353367d37c62",
+  "version": "1.14.25",
+  "asset": "https://github.com/zmz125000/LocalViewer/releases/download/1.14.25/LocalViewer-1.14.25-default-universal.apk",
+  "apkSha256": "cd9f93514c753c0096e6aa3fc3063efa0d737a8b342d474a34eca8f7a4d969d5",
   "libraries": [
     {
       "abi": "arm64-v8a",
       "sha256": "1bc60546df8f5642ef9b29c9addac57e3c001c821271e898b01c37a816d60646",
-      "ffmpegSha256": "832b5630b55e7ac6206576ea68cc3c8d56db85dfb6df3d09ed9d6b59538daceb"
+      "ffmpegSha256": "aa68e777d6348f53fe9ce032a46de178f70d7ee1ae960f4a188a1766495f8ab2"
     },
     {
       "abi": "x86_64",
       "sha256": "3d7943c810811358d6e793335e77a1e264ddc4b11e1bcb72580f2bd4f3642354",
-      "ffmpegSha256": "d774d9f0c6a508c1157ebc35afe090cc6b7ac071c44382b61cf6c378a87bdd00"
+      "ffmpegSha256": "1ffced3d9542a418959909fe1d8ec9c09f394191cda9b8a4b91caf8313cf128b"
     },
     {
       "abi": "armeabi-v7a",
       "sha256": "c1b81a732982b2e7e98e76325554dc5c87e4fe8307dba59f01fb76c233f59408",
-      "ffmpegSha256": "7120b9499ad898464f63aabdd3fc8e5f9249f9b537dae4e643f51353ebb21469"
+      "ffmpegSha256": "48549b3e89e2f3576c65d2f89a17e64f118db674782c87e6d9cf55c9728067e0"
     }
   ]
 }

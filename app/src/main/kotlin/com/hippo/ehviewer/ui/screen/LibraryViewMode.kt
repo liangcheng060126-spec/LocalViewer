@@ -466,7 +466,7 @@ fun rememberLibrarySquareGridMode(): SquareGridMode {
  * Tap icon → menu. Long-press → toggle list ↔ grid.
  */
 @Composable
-fun LibraryViewModeMenu(modifier: Modifier = Modifier, showMusic: Boolean = false) {
+fun LibraryViewModeMenu(onAddMediaSource: () -> Unit, modifier: Modifier = Modifier, showMusic: Boolean = false) {
     val music = com.hippo.ehviewer.ui.music.LocalMusicPlayer.current
     val panel = LocalExplorerPanel.current
     var expanded by remember { mutableStateOf(false) }
@@ -578,30 +578,48 @@ fun LibraryViewModeMenu(modifier: Modifier = Modifier, showMusic: Boolean = fals
             // Tap shows or hides the strip and does not change the lock.
             // Long-press: lock = start expanded, tick = preview rows.
             LibraryPreviewOption(
-                stringResource(R.string.browse_recent), libraryShowRecent, libraryRecentExpanded,
-                { libraryShowRecent = it }, { libraryRecentExpanded = it },
+                stringResource(R.string.browse_recent),
+                libraryShowRecent,
+                libraryRecentExpanded,
+                { libraryShowRecent = it },
+                { libraryRecentExpanded = it },
             )
             LibraryPreviewOption(
-                stringResource(R.string.browse_favorites), libraryShowFavorites, libraryFavoritesExpanded,
-                { libraryShowFavorites = it }, { libraryFavoritesExpanded = it },
+                stringResource(R.string.browse_favorites),
+                libraryShowFavorites,
+                libraryFavoritesExpanded,
+                { libraryShowFavorites = it },
+                { libraryFavoritesExpanded = it },
             )
             if (showMusic) {
                 LibraryPreviewOption(
-                    stringResource(com.hippo.ehviewer.R.string.library_startup_photo), photoPreview, photoExpanded,
-                    { photoPreview = it }, { photoExpanded = it },
+                    stringResource(com.hippo.ehviewer.R.string.library_startup_photo),
+                    photoPreview,
+                    photoExpanded,
+                    { photoPreview = it },
+                    { photoExpanded = it },
                 )
                 LibraryPreviewOption(
-                    stringResource(R.string.browse_video), videoPreview, videoExpanded,
-                    { videoPreview = it }, { videoExpanded = it },
+                    stringResource(R.string.browse_video),
+                    videoPreview,
+                    videoExpanded,
+                    { videoPreview = it },
+                    { videoExpanded = it },
                 )
             } else {
                 LibraryPreviewOption(
-                    stringResource(com.hippo.ehviewer.R.string.music_title), musicPreview, musicExpanded,
-                    { musicPreview = it }, { musicExpanded = it },
+                    stringResource(com.hippo.ehviewer.R.string.music_title),
+                    musicPreview,
+                    musicExpanded,
+                    { musicPreview = it },
+                    { musicExpanded = it },
                 )
                 LibraryPreviewOption(
-                    stringResource(com.hippo.ehviewer.R.string.music_artists), artistsPreview, artistsExpanded,
-                    { artistsPreview = it }, { artistsExpanded = it },
+                    stringResource(com.hippo.ehviewer.R.string.music_artists),
+                    artistsPreview,
+                    artistsExpanded,
+                    { artistsPreview = it },
+                    { artistsExpanded = it },
                 )
             }
             if (showMusic) {
@@ -666,6 +684,13 @@ fun LibraryViewModeMenu(modifier: Modifier = Modifier, showMusic: Boolean = fals
                     )
                 },
                 onSelect = { switchToMusic = it },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.add_media_source)) },
+                onClick = {
+                    expanded = false
+                    onAddMediaSource()
+                },
             )
             LibraryMenuToggleItem(
                 label = stringResource(R.string.browse_menu_photo_grid),
@@ -751,15 +776,12 @@ private fun LibraryPreviewOption(
     setVisible: (Boolean) -> Unit,
     setExpanded: (Boolean) -> Unit,
 ) {
-    LibraryMenuMarkItem(
+    LockableMenuItem(
         label = label,
-        mark = when {
-            !visible -> LibraryMenuMark.None
-            expanded -> LibraryMenuMark.Lock
-            else -> LibraryMenuMark.Tick
-        },
+        checked = visible,
+        locked = expanded,
         onClick = { setVisible(!visible) },
-        onLongClick = {
+        onToggleLock = {
             setExpanded(!visible || !expanded)
             setVisible(true)
         },

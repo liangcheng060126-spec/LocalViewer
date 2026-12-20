@@ -9,6 +9,39 @@ import org.junit.Test
 
 class LegacyVideoExtractorTest {
     @Test
+    fun dtsMasterAudioResyncsOnlyDuringSeekPreroll() {
+        val sync = DtsHdSeekSync()
+        val core = "7ffe800100000000".hexToByteArray()
+        val extension = "6458202541a29547".hexToByteArray()
+        assertTrue(sync.accept(0, core))
+        sync.seek(2_000_000)
+        assertFalse(sync.accept(500_000, extension))
+        assertFalse(sync.accept(510_000, core))
+        assertTrue(sync.accept(520_000, core + extension))
+        assertTrue(sync.accept(530_000, core))
+        sync.seek(3_000_000)
+        assertFalse(sync.accept(2_990_000, core))
+        assertTrue(sync.accept(3_000_000, core))
+        sync.seek(4_000_000)
+        repeat(127) { assertFalse(sync.accept(0, core)) }
+        assertTrue(sync.accept(0, core))
+    }
+
+    @Test
+    fun buildsHevcMediaCodecConfigFromTransportParameterSets() {
+        val vps = "40010c01ffff022000000300900000030000030078998a0240"
+        val sps = "420101022000000300900000030000030078a003c08010e4d96662aedb0a9a80808082000007d20000bb8010"
+        val pps = "4401c1728e7671b240"
+        val builder = androidx.media3.common.Format.Builder()
+        assertFalse(builder.configureHevc("000001$vps".hexToByteArray()))
+        assertTrue(builder.configureHevc("000001${vps}00000001${sps}000001${pps}0000012601".hexToByteArray()))
+        val format = builder.build()
+        assertEquals(1920, format.width)
+        assertEquals(1080, format.height)
+        assertEquals("00000001${vps}00000001${sps}00000001$pps", format.initializationData.single().toHexString())
+    }
+
+    @Test
     fun distinguishesFieldCapableAndProgressive1080Avc() {
         // x264 High@4.0 SPS, 25 fps, with three- and four-byte Annex B prefixes.
         assertTrue(allowsAvcFields(listOf("00000167640028ace401e0113f78088000000300800000190f8b1689".hexToByteArray())))

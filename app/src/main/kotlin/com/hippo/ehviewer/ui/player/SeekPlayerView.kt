@@ -271,21 +271,9 @@ class SeekPlayerView @JvmOverloads constructor(
         post { updateAudioTrackButton() }
     }
 
-    /** No audio track, or only one, has nothing to pick. Leave the button visible and grey. */
     private fun updateAudioTrackButton() {
         val button = findViewById<View>(androidx.media3.ui.R.id.exo_audio_track) ?: return
-        val tracks = player?.currentTracks
-        var count = 0
-        if (tracks != null) {
-            for (group in tracks.groups) {
-                if (group.type != C.TRACK_TYPE_AUDIO) continue
-                for (index in 0 until group.length) {
-                    if (group.isTrackSupported(index)) count++
-                }
-            }
-        }
-        val enabled = count > 1
-        button.visibility = VISIBLE
+        val enabled = player?.currentTracks?.isTypeSupported(C.TRACK_TYPE_AUDIO) == true
         button.isEnabled = enabled
         button.alpha = if (enabled) 1f else 0.35f
     }
@@ -359,6 +347,11 @@ class SeekPlayerView @JvmOverloads constructor(
                 }
             }
         }
+        val audioOff = if (isSubtitle) -1 else labels.size
+        if (!isSubtitle) {
+            labels += context.getString(I18nR.string.pref_keep_screen_on_off)
+            if (trackTypeDisabled) selected = audioOff
+        }
         showControlMenu(anchor, labels, selected, captionPreferences, spacedRows = true, wrapText = true) { choice ->
             if (choice == labels.size) {
                 openCaptionPreferences()
@@ -370,6 +363,8 @@ class SeekPlayerView @JvmOverloads constructor(
                     parameters.selectVideoTrack(override)
                 } else if (isSubtitle) {
                     parameters.hideVideoSubtitles()
+                } else {
+                    parameters.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, choice == audioOff)
                 }
                 current.trackSelectionParameters = parameters.build()
                 if (isSubtitle) updateSubtitleButton()
@@ -384,7 +379,12 @@ class SeekPlayerView @JvmOverloads constructor(
     }
 
     private fun audioCodecLabel(format: Format): String? = when (format.sampleMimeType) {
-        MimeTypes.AUDIO_DTS_HD -> "DTS-HD"
+        MimeTypes.AUDIO_DTS_HD -> when (format.codecs) {
+            "dtsl" -> "DTS-HD MA"
+            "dtsh" -> "DTS-HD HRA"
+            else -> "DTS-HD"
+        }
+        "audio/x-lv-pcm_bluray" -> "LPCM"
         MimeTypes.AUDIO_DTS_UHD_P2 -> "DTS:X"
         MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_EXPRESS -> "DTS"
         MimeTypes.AUDIO_E_AC3_JOC -> "Dolby Atmos"
@@ -489,72 +489,58 @@ class SeekPlayerView @JvmOverloads constructor(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
+    var showLibraryControls = true
+        set(value) {
+            field = value
+            requestLayout()
+        }
+
     private fun layoutControls(playerWidth: Int, playerHeight: Int) {
         val row = findViewById<View>(R.id.video_controls_buttons) ?: return
         val more = findViewById<View>(R.id.video_more) ?: return
-        val compactButtons = findViewById<ViewGroup>(R.id.video_compact_buttons) ?: return
-        val left = findViewById<ViewGroup>(R.id.video_track_buttons) ?: return
-        val right = findViewById<ViewGroup>(R.id.video_extra_buttons) ?: return
         val transport = findViewById<ViewGroup>(R.id.video_transport) ?: return
         val available = playerWidth - paddingLeft - paddingRight - row.paddingLeft - row.paddingRight
         if (available <= 0) return
-        val buttonWidth = more.layoutParams.width
-        var transportWidth = 0
-        for (index in 0 until transport.childCount) transportWidth += transport.getChildAt(index).layoutParams.width
-        val rewind = findViewById<View>(R.id.video_rewind)
-        val forward = findViewById<View>(R.id.video_forward)
-        val minTransportWidth = transportWidth - rewind.layoutParams.width - forward.layoutParams.width
+        val actionWidth = resources.getDimensionPixelSize(R.dimen.video_action_size)
+        val playWidth = findViewById<View>(androidx.media3.ui.R.id.exo_play_pause).layoutParams.width
         val portrait = playerWidth < playerHeight
-        val tablet = isTablet
-        val tabletPortrait = portrait && tablet
-        val phonePortrait = portrait && !tablet
-        val canShowSteps = tablet && !portrait
-        if (!canShowSteps) transportWidth = minTransportWidth
-        findViewById<View>(R.id.video_frame_grab).visibility = if (phonePortrait) GONE else VISIBLE
-        findViewById<View>(R.id.video_playlist).visibility = if (phonePortrait) GONE else VISIBLE
-        findViewById<View>(R.id.video_loop).visibility = if (phonePortrait) GONE else VISIBLE
-        val portraitFrameGrab = findViewById<View>(R.id.video_portrait_frame_grab)
-        portraitFrameGrab.visibility = if (phonePortrait) VISIBLE else GONE
-        val fit = findViewById<View>(R.id.video_fit)
-        val expandedLeftWidth = (0 until left.childCount).sumOf { left.getChildAt(it).layoutParams.width }
-        val rightWidthWithoutFit = (0 until right.childCount).sumOf { index ->
-            val button = right.getChildAt(index)
-            if (button == fit || button.visibility == GONE) 0 else button.layoutParams.width
-        }
-        val expandedRightWidth = rightWidthWithoutFit + fit.layoutParams.width
-        val compact = !tabletPortrait &&
-            (portrait || available < transportWidth + 2 * maxOf(expandedLeftWidth, expandedRightWidth))
-        val showFit = tabletPortrait || (!portrait && available >= minTransportWidth + buttonWidth + expandedRightWidth)
-        fit.visibility = if (showFit) VISIBLE else GONE
-        val rightWidth = if (showFit) expandedRightWidth else rightWidthWithoutFit
-        val showSteps = canShowSteps && (!compact || available >= transportWidth + buttonWidth + rightWidth)
-        left.visibility = if (compact) GONE else VISIBLE
-        compactButtons.visibility = if (compact) VISIBLE else GONE
-        rewind.visibility = if (showSteps) VISIBLE else GONE
-        forward.visibility = rewind.visibility
-        if (!showSteps) transportWidth = minTransportWidth
+        val phonePortrait = portrait && !isTablet
+        val plan = videoControlLayout(available, actionWidth, playWidth, phonePortrait, isTablet && !portrait)
 
-        val leftWidth = when {
-            phonePortrait -> buttonWidth + portraitFrameGrab.layoutParams.width
-            compact -> buttonWidth
-            else -> expandedLeftWidth
+        fun button(id: Int, visible: Boolean) {
+            findViewById<View>(id).visibility = if (visible) VISIBLE else GONE
         }
-        // On narrow phones, let the transport buttons share the space between the side controls.
-        val centerWidth = (available - leftWidth - rightWidth).coerceAtLeast(1)
-        val transportLayoutWidth = if (centerWidth < transportWidth) {
-            transportWidth = centerWidth
-            centerWidth
-        } else {
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        }
-        if (transport.layoutParams.width != transportLayoutWidth) {
-            transport.layoutParams = transport.layoutParams.apply { width = transportLayoutWidth }
-        }
+        button(R.id.video_rewind, plan.steps)
+        button(R.id.video_forward, plan.steps)
+        button(R.id.video_portrait_frame_grab, phonePortrait)
+        button(R.id.video_frame_grab, !phonePortrait)
+        button(R.id.video_subtitle, plan.slots >= 3)
+        button(androidx.media3.ui.R.id.exo_audio_track, plan.slots >= 3)
+        button(R.id.video_audio_output, plan.slots >= 4)
+        button(R.id.video_playback_speed, plan.slots >= 5)
+        button(R.id.video_audio_boost, plan.slots >= 6)
+        button(R.id.video_hdr, plan.slots >= 6)
+        button(R.id.video_playlist, showLibraryControls && plan.slots >= 4)
+        button(R.id.video_history, showLibraryControls && plan.slots >= 5)
+        button(R.id.video_fit, plan.slots >= 6)
+        more.visibility = if (plan.slots < 6) VISIBLE else GONE
 
-        // Keep transport centered where possible while clearing the controls on either side.
-        val gap = (available - transportWidth) / 2f
-        val minShift = leftWidth - gap
-        transport.translationX = 0f.coerceIn(minShift, maxOf(minShift, gap - rightWidth))
+        // Both groups have the same budget so the transport stays centered even without PiP.
+        for (id in intArrayOf(R.id.video_track_buttons, R.id.video_extra_buttons)) {
+            val group = findViewById<ViewGroup>(id)
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (child.layoutParams.width != plan.width) {
+                    child.layoutParams = child.layoutParams.apply { width = plan.width }
+                    val inset = resources.getDimensionPixelSize(R.dimen.video_action_icon_padding)
+                    val padding = (inset - (actionWidth - plan.width) / 2).coerceAtLeast(0)
+                    child.setPadding(padding, child.paddingTop, padding, child.paddingBottom)
+                }
+            }
+        }
+        if (transport.layoutParams.width != plan.transportWidth) {
+            transport.layoutParams = transport.layoutParams.apply { width = plan.transportWidth }
+        }
     }
 
     internal fun showControlMenu(
@@ -565,13 +551,14 @@ class SeekPlayerView @JvmOverloads constructor(
         widthDp: Int? = null,
         spacedRows: Boolean = false,
         wrapText: Boolean = false,
+        onListReady: ((ListView, ArrayAdapter<String>) -> Unit)? = null,
         onSelection: (Int) -> Unit,
     ) {
         if (!anchor.isAttachedToWindow) return
         val density = resources.displayMetrics.density
         val gap = (8 * density).toInt()
 
-        val itemLayout = if (selected in labels.indices) {
+        val itemLayout = if (onListReady != null || selected in labels.indices) {
             R.layout.video_control_menu_choice
         } else {
             android.R.layout.simple_list_item_1
@@ -596,9 +583,9 @@ class SeekPlayerView @JvmOverloads constructor(
         }
         list.apply {
             setAdapter(adapter)
-            if (selected in labels.indices) {
+            if (onListReady != null || selected in labels.indices) {
                 choiceMode = ListView.CHOICE_MODE_SINGLE
-                setItemChecked(selected, true)
+                if (selected in labels.indices) setItemChecked(selected, true)
             }
         }
 
@@ -614,6 +601,7 @@ class SeekPlayerView @JvmOverloads constructor(
         }
 
         val popup = showControlsPopup(anchor, list, contentWidth) ?: return
+        onListReady?.invoke(list, adapter)
         list.setOnItemClickListener { _, _, position, _ ->
             popup.dismiss()
             onSelection(position)
@@ -889,7 +877,9 @@ class SeekPlayerView @JvmOverloads constructor(
         val current = player ?: return@Runnable
         if (!canStartDrag || !useController || !current.isPlaying ||
             !current.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)
-        ) return@Runnable
+        ) {
+            return@Runnable
+        }
         val percent = AppSettings.media3HoldSpeedPercent.value
         if (percent <= 0) return@Runnable
         heldSpeed = current.playbackParameters
@@ -958,6 +948,10 @@ class SeekPlayerView @JvmOverloads constructor(
             cornerRadius = 12 * resources.displayMetrics.density
             setColor(color)
         }
+    }
+
+    internal fun dismissControlMenu() {
+        controlMenu?.dismiss()
     }
 
     private fun showControlsPopup(anchor: View, content: View, contentWidth: Int): PopupWindow? {
@@ -1185,7 +1179,9 @@ class SeekPlayerView @JvmOverloads constructor(
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> if (canStartDrag && useController && AppSettings.media3HoldSpeedPercent.value > 0) {
-                postDelayed(startFastForward, 500L)
+                if (downX in width * 0.1f..width * 0.9f && downY in height * 0.1f..height * 0.9f) {
+                    postDelayed(startFastForward, 500L)
+                }
             }
             MotionEvent.ACTION_MOVE -> if (hypot(event.x - downX, event.y - downY) > touchSlop) removeCallbacks(startFastForward)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(startFastForward)
@@ -1411,3 +1407,20 @@ internal fun scrubWindowMs(
 
 // Negative means Always. Unknown duration is eligible only in that mode.
 internal fun playlistSwipeAllowed(minutes: Int, durationMs: Long): Boolean = minutes < 0 || minutes > 0 && durationMs in 1..(minutes * 60_000L)
+
+internal data class VideoControlLayout(val slots: Int, val width: Int, val transportWidth: Int, val steps: Boolean)
+
+internal fun videoControlLayout(available: Int, action: Int, play: Int, phonePortrait: Boolean, allowSteps: Boolean): VideoControlLayout {
+    val basic = play + 2 * action
+    val steps = allowSteps && available >= basic + 12 * action
+    val transport = basic + if (steps) 2 * action else 0
+    val side = (available - transport) / 2
+    // Keep four shortcuts plus More at 40dp or wider before overflowing additional actions.
+    val slots = when {
+        phonePortrait -> 2
+        side >= 6 * action -> 6
+        else -> (side / (action * 5 / 6).coerceAtLeast(1)).coerceIn(3, 5)
+    }
+    val width = minOf(action, maxOf(side / slots, action * 5 / 6), available / (2 * slots + 3))
+    return VideoControlLayout(slots, width, minOf(transport, available - 2 * slots * width), steps)
+}

@@ -39,6 +39,7 @@ import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.library.LocalHistory
 import com.hippo.ehviewer.library.LocalHistoryTarget
 import com.hippo.ehviewer.ui.PlaybackFocus
+import com.hippo.ehviewer.ui.player.NetworkPlaybackRetry
 import com.hippo.ehviewer.ui.player.StreamDocDataSource
 import com.hippo.ehviewer.ui.reader.KeepScreenOnMode
 import kotlinx.coroutines.CoroutineStart
@@ -139,6 +140,7 @@ internal data class MusicOutputs(val preferred: MusicOutput, val fallback: Music
 internal class MusicPlayer(
     private val context: Application,
     initial: Snapshot = runBlocking { Settings.snapshot() },
+    val externalOpen: Boolean = false,
 ) {
     private val scope = kotlinx.coroutines.MainScope()
     var bounds = androidx.compose.ui.geometry.Rect.Zero
@@ -162,7 +164,7 @@ internal class MusicPlayer(
     private fun saveSession(show: Boolean, cleared: Boolean) {
         restoreVisible = show
         queueCleared = cleared
-        Settings.saveMusicSession(show, cleared)
+        if (!externalOpen) Settings.saveMusicSession(show, cleared)
     }
 
     fun restoreIfOpen() {
@@ -188,7 +190,7 @@ internal class MusicPlayer(
     // A menu open restores the latest visible album without starting playback.
     fun loadAlbum(album: com.ehviewer.core.model.GalleryInfo?, append: Boolean = false) {
         loadTracks(append, restore = album == null, history = true) {
-            val row = album ?: MusicHistory.albums().first().firstOrNull() ?: return@loadTracks emptyList()
+            val row = album ?: MusicHistory.latestAlbum() ?: return@loadTracks emptyList()
             if (album != null || LocalHistory.parse(row) is LocalHistoryTarget.LocalFile) {
                 return@loadTracks MusicHistory.reopen(row)
             }
@@ -669,7 +671,7 @@ internal class MusicPlayer(
         if (autoplay) ensureService()
         failure = null
         opening = scope.launch {
-            val saved = if (resumeProgress) {
+            val saved = if (!externalOpen && resumeProgress) {
                 withContext(Dispatchers.IO) {
                     runCatching { MusicHistory.load(track.albumInfo().gid) }.getOrNull()
                 }
@@ -710,6 +712,7 @@ internal class MusicPlayer(
     }
 
     private fun recordPlayback(player: ExoPlayer, track: MusicTrack, transition: Boolean = false) {
+        if (externalOpen) return
         progressJob = scope.launch {
             // A continuous AudioTrack may not emit another audio-position-advancing event.
             if (transition) {
@@ -916,9 +919,13 @@ internal class MusicPlayer(
         manager.registerAudioDeviceCallback(callback, android.os.Handler(player.applicationLooper))
     }
 
-    private var serviceStarted = false
+    private var serviceStarted by mutableStateOf(false)
+
+    // Keep the music session in control through pauses, buffering and track changes.
+    val keepMusicControlsDuringVideo get() = serviceStarted && !pauseForVideo
+
     private fun ensureService() {
-        if (serviceStarted) return
+        if (externalOpen || serviceStarted) return
         MusicPlaybackService.start(context)
         serviceStarted = true
     }
@@ -928,7 +935,8 @@ internal class MusicPlayer(
         interruption.reset()
         val player = engine
         if (player == null || failure != null) {
-            select(index)
+            val retryPosition = if (player != null && index in remoteSources && (player.playerError?.errorCode ?: 0) in 2000..2999) player.currentPosition else 0L
+            select(index, retryPosition)
         } else {
             ensureService()
             if (player.playbackState == Player.STATE_ENDED) {
@@ -963,7 +971,7 @@ internal class MusicPlayer(
 
     private fun advanceAfterEnd(player: ExoPlayer) {
         fun finished() = engine === player && !pausing && player.playWhenReady && player.playbackState == Player.STATE_ENDED
-        if (!finished()) return
+        if (externalOpen || !finished()) return
         if (index < queue.lastIndex) {
             startPlayer(index + 1, 0L, true)
             return
@@ -1121,7 +1129,7 @@ internal class MusicPlayer(
         val player = ExoPlayer.Builder(context, factory)
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 45_000, 350, 1_500)
+                    .setBufferDurationsMs(if (local) 15_000 else 30_000, 45_000, 350, 1_500)
                     .setBackBuffer(15_000, true)
                     .build(),
             )
@@ -1176,6 +1184,7 @@ internal class MusicPlayer(
                 if (engine === player && usbDirectRequested) android.util.Log.w("UsbDirect", "Audio sink error", audioSinkError)
             }
         })
+        val retry = NetworkPlaybackRetry(player) { engine === player && (index in remoteSources || queue.getOrNull(index)?.streamUrl != null) }
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (engine !== player || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
@@ -1196,6 +1205,7 @@ internal class MusicPlayer(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (engine !== player) return
+                retry.update()
                 if (!playWhenReady) {
                     finishOutgoing()
                     hostWarning = null
@@ -1204,7 +1214,6 @@ internal class MusicPlayer(
                 if (host != null && playWhenReady && usbReceiver == null) {
                     prepareHost(player, host)
                 }
-                remoteSources.values.forEach { it.holder.touch() }
                 if (!pausing) {
                     PlaybackFocus.changed(context, player, playWhenReady, reason) {
                         if (engine === player && !pausing) resume()
@@ -1237,7 +1246,11 @@ internal class MusicPlayer(
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
-                if (engine !== player || !usbDirectRequested || audioStarted) return
+                if (engine !== player) return
+                val active = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                    (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
+                remoteSources.values.forEach { it.holder.setActive(active) }
+                if (!usbDirectRequested || audioStarted) return
                 if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
                     android.util.Log.i("UsbDirect", "Startup state=${player.playbackState} play=${player.playWhenReady} suppression=${player.playbackSuppressionReason} buffered=${player.totalBufferedDuration} ms")
                 }
@@ -1252,6 +1265,7 @@ internal class MusicPlayer(
             override fun onPlayerError(error: PlaybackException) {
                 if (engine !== player) return
                 finishOutgoing()
+                if (retry.update(error)) return
                 if (directDop && error.errorCode in 5000..5999) {
                     failure = context.getString(R.string.music_dop_failed)
                     return
@@ -1362,7 +1376,7 @@ internal class MusicPlayer(
         queue = emptyList()
         index = 0
         failure = null
-        context.stopService(android.content.Intent(context, MusicPlaybackService::class.java))
+        if (!externalOpen) context.stopService(android.content.Intent(context, MusicPlaybackService::class.java))
     }
 
     fun close(dismiss: Boolean = true) {

@@ -76,6 +76,7 @@
     <string name="usb_drive_connected">已连接 %1$s</string>
     <string name="usb_drive_open">打开</string>
     <string name="browse_menu_hide_from_history">从历史中隐藏</string>
+    <string name="browse_history_locked">历史记录已锁定，不再保存新记录。</string>
     <string name="browse_galleries">图库</string>
     <string name="browse_photos">照片</string>
     <string name="browse_favorites">收藏</string>
@@ -156,6 +157,8 @@
     <string name="image_conversion_quality_mid">中</string>
     <string name="image_conversion_quality_low">低</string>
     <string name="image_conversion_quality_custom">自定义</string>
+    <string name="image_conversion_jxl_xyb">JXL XYB</string>
+    <string name="image_conversion_jxl_xyb_summary">有损 JXL 转换时，若嵌入的色彩配置与 sRGB 或 Display P3 匹配，则使用 XYB。其他 ICC 配置文件将保留。</string>
     <string name="image_conversion_jxl_jpeg_transcoding">JXL 无损 JPEG 转码</string>
     <string name="image_conversion_jxl_jpeg_transcoding_summary">将 JPEG 转为 JPEG XL 时保留原始 JPEG 数据，不受距离设置影响。</string>
     <string name="image_conversion_jxl_distance">JPEG XL 距离</string>
@@ -360,7 +363,7 @@
     <string name="settings_reader_allow_network_cache_archives">允许为压缩包使用网络缓存</string>
     <string name="settings_reader_allow_network_cache_archives_summary">关闭网络缓存时仍将 RAR/7z 固实压缩包解压页面保留在磁盘中。ZIP 仍不写入磁盘缓存。</string>
     <string name="settings_reader_network_cache_compression">网络缓存压缩</string>
-    <string name="settings_reader_network_cache_compression_summary">缓存网络页面时压缩低效格式（PNG、JXR、BMP、JP2）。自动模式对 8 位 SDR 使用 WebP，对 HDR 或高色深（&gt;8 位）使用 JXL。</string>
+    <string name="settings_reader_network_cache_compression_summary">缓存网络页面时压缩低效格式（PNG、JXR、BMP、JP2）。自动模式对 SDR 和 HDR 图像均优先使用 JXL。</string>
     <string name="settings_reader_network_cache_compress_lossy">压缩有损格式</string>
     <string name="settings_reader_network_cache_compress_lossy_summary">重新压缩大于 512 KiB 的适用静态图片，跳过 WebP、HEIC 和 AVIF。</string>
     <string name="network_cache_compression_original">原图</string>
@@ -1028,7 +1031,11 @@
     <string name="pref_reader_hide_fab">隐藏悬浮操作按钮</string>
     <string name="pref_reader_hide_top_bar">隐藏顶栏</string>
     <string name="pref_show_reader_seekbar">显示跳页拖动条</string>
-    <string name="pref_double_tap_to_zoom">双击缩放</string>
+    <string name="pref_double_tap_actions">双击操作</string>
+    <string name="pref_double_tap_zoom">缩放</string>
+    <string name="pref_double_tap_exit">退出阅读器</string>
+    <string name="pref_double_tap_gallery">下一个画廊</string>
+    <string name="pref_fast_tap">快速点按</string>
     <string name="pref_auto_rotate_to_fit">自动旋转以适配屏幕</string>
     <string name="pref_auto_rotate_to_fit_summary">将页面长边与屏幕长边对齐（横图竖屏时旋转 90°）</string>
     <string name="pref_auto_rotate_clockwise">自动旋转顺时针（关：逆时针）</string>
@@ -1342,6 +1349,7 @@
     <string name="pref_slideshow_next_gallery">播放下一个图集</string>
     <string name="slideshow_info_iso">%1$d</string>
     <string name="transfer_server_copy">服务器端复制</string>
+    <string name="transfer_share_to_upload">通过分享上传</string>
     <string name="transfer_share_target">上传</string>
     <string name="transfer_upload">上传</string>
     <string name="transfer_upload_to">上传到</string>
@@ -1363,7 +1371,7 @@
     <string name="transfer_paused">已暂停</string>
     <string name="transfer_upload_stopped_summary">%1$d/%2$d/%3$d/%4$d 个文件已传输。上传已停止。</string>
     <string name="browse_task_finished_summary">任务已完成：%1$d/%2$d 成功，%3$d 失败。</string>
-    <string name="transfer_upload_finished_summary">%1$d/%2$d/%3$d/%4$d 文件上传已完成。</string>
+    <string name="transfer_upload_finished_summary">%1$d/%2$d/%3$d/%4$d 已上传至 %5$s。</string>
     <string name="transfer_stopped">已停止</string>
     <string name="transfer_skipped">已跳过</string>
     <string name="transfer_show">显示</string>
@@ -1379,6 +1387,9 @@
     <string name="explorer_duplicate">复制窗口</string>
     <string name="explorer_save_path">保存路径</string>
     <string name="browse_open_in_new_tab">在新标签页中打开</string>
+    <string name="browse_added_to_saved_path">已将 %s 添加到已保存的路径</string>
+    <string name="browse_removed_from_saved_path">已将 %s 从已保存的路径中移除</string>
+    <string name="browse_hidden_path_blocked">无法通过长按保存隐藏路径。</string>
     <string name="browse_save_to_paths">保存到路径</string>
     <string name="explorer_close_all_windows">关闭所有窗口</string>
     <string name="action_trash">移到回收站</string>
@@ -1464,6 +1475,9 @@
     <string name="http_share_access_always">始终允许</string>
     <string name="settings_privacy_clear_http_share_access">清除 HTTP 分享访问控制</string>
     <string name="http_share_access_cleared">已清除通过 HTTP 分享的访问控制列表</string>
+    <string name="settings_media3_smart_history">Media3 智能历史记录</string>
+    <string name="media3_history_folder">同一文件夹</string>
+    <string name="media3_history_tree">同一目录树</string>
     <string name="settings_media3_frame_grab">Media3 帧截取</string>
     <string name="settings_media3_frame_grab_off">关</string>
     <string name="settings_media3_frame_grab_on">开</string>
@@ -1472,4 +1486,7 @@
     <string name="video_frame_grab_off">帧截取已关闭。</string>
     <string name="video_frame_grab_hidden_off">隐藏视频的帧截取已关闭。</string>
     <string name="video_frame_grab_hidden_hint">长按帧截取按钮，保存此隐藏视频的当前帧。</string>
+    <string name="alist_add_storage">添加 OpenList 网盘</string>
+    <string name="import_backup">导入备份</string>
+    <string name="openlist_download_hint">请从最新版本下载 LocalViewer-openlist-arm64-v8a.apk 以添加云存储。</string>
 </resources>

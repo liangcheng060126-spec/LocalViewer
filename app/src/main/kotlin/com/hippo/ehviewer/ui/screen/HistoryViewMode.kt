@@ -4,10 +4,10 @@ import com.ehviewer.core.database.model.GalleryEntity
 import com.ehviewer.core.model.GalleryInfo
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
-import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC
 import com.hippo.ehviewer.library.HistoryHidePersist
 import com.hippo.ehviewer.library.HistoryListingMode
 import com.hippo.ehviewer.library.LocalHistory
+import com.hippo.ehviewer.ui.music.isMusicHistoryItem
 
 /** History file/gallery filter ([Settings.historySection]). Directory pins are not filtered. */
 enum class HistorySection(val prefValue: Int, val label: Int) {
@@ -28,15 +28,6 @@ enum class HistorySection(val prefValue: Int, val label: Int) {
         val allMask = categories.fold(0) { mask, section -> mask or section.bit }
 
         fun fromPref(value: Int): HistorySection = entries.firstOrNull { it.prefValue == value } ?: Media
-    }
-}
-
-/** Swap Media ↔ Documents. No-op when [HistoryListingMode.Omni] shows all files together. */
-fun toggleHistorySection() {
-    if (HistoryListingMode.fromPref(Settings.historyListingMode.value) == HistoryListingMode.Omni) return
-    Settings.historySection.value = when (HistorySection.fromPref(Settings.historySection.value)) {
-        HistorySection.Documents -> HistorySection.Media.prefValue
-        else -> HistorySection.Documents.prefValue
     }
 }
 
@@ -116,8 +107,8 @@ fun <T : GalleryInfo> filterHistoryFileItems(
     return items.filter { historyFileType(it, listingMode).bit and mask != 0 }
 }
 
-private fun historyFileType(info: GalleryInfo, mode: HistoryListingMode): HistorySection = when {
-    info.category == HISTORY_FILE_CATEGORY_MUSIC -> HistorySection.Music
+internal fun historyFileType(info: GalleryInfo, mode: HistoryListingMode): HistorySection = when {
+    info.isMusicHistoryItem() -> HistorySection.Music
     LocalHistory.isHistoryVideo(info) -> HistorySection.Video
     LocalHistory.matchesHistorySection(info, documents = true, listingMode = mode) -> HistorySection.Documents
     LocalHistory.isGallery(info) || LocalHistory.isHistoryGalleryEbook(info) -> HistorySection.Gallery

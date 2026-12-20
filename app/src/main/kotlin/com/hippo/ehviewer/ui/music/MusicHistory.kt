@@ -4,12 +4,20 @@ import com.ehviewer.core.database.model.ProgressInfo
 import com.ehviewer.core.model.BaseGalleryInfo
 import com.ehviewer.core.model.GalleryInfo
 import com.hippo.ehviewer.EhDB
+import com.hippo.ehviewer.Settings
+import com.hippo.ehviewer.backup.RESTORED_MUSIC_ALBUM
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC
+import com.hippo.ehviewer.library.HistoryHidePersist
+import com.hippo.ehviewer.library.HistoryPage
 import com.hippo.ehviewer.library.HistoryThumbKey
 import com.hippo.ehviewer.library.LocalHistory
 import com.hippo.ehviewer.library.LocalHistoryTarget
 import com.hippo.ehviewer.library.LocalLibrary
 import com.hippo.ehviewer.library.NetworkFolderIndexCache
 import com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey
+import com.hippo.ehviewer.library.UsbVolumes
+import com.hippo.ehviewer.library.connectedHistoryRows
+import com.hippo.ehviewer.library.historyPages
 import com.hippo.ehviewer.library.listBrowseChildrenRaw
 import com.hippo.ehviewer.library.naturalCompare
 import com.hippo.ehviewer.smb.SmbGateway
@@ -19,7 +27,15 @@ import com.hippo.ehviewer.ui.main.BrowseCover
 import com.hippo.ehviewer.webdav.WebDavGateway
 import com.hippo.ehviewer.webdav.WebDavPasswordStore
 import com.hippo.ehviewer.webdav.WebDavRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +51,14 @@ internal fun MusicTrack.folderTarget(): LocalHistoryTarget = when (val location 
 
 private const val EMBEDDED_ART = "music:prefer-embedded-art"
 private const val MULTI_FILE_CUE = "music:multi-file-cue"
+
+// Generic file opens can save a playlist without the player's album category.
+internal fun GalleryInfo.isMusicHistoryItem(): Boolean {
+    if (category == HISTORY_FILE_CATEGORY_MUSIC) return true
+    if (LocalHistory.kindLabelKey(this) != LocalHistory.KindLabel.File) return false
+    val name = LocalHistory.fileNameOfHistory(this)
+    return isMusic(name) || isPlaylist(name)
+}
 
 internal fun GalleryInfo.musicDiscBadge(): Boolean? {
     val name = LocalHistory.fileNameOfHistory(this)
@@ -63,6 +87,7 @@ private fun MusicTrack.albumInfo(tags: MusicTags): BaseGalleryInfo {
     fun BaseGalleryInfo.withArtwork() = apply {
         thumbKey = artwork
         simpleTags = buildList {
+            addAll(simpleTags.orEmpty())
             if (preferEmbedded) add(EMBEDDED_ART)
             if (playlist?.multiFileCue == true) add(MULTI_FILE_CUE)
         }.takeIf { it.isNotEmpty() }
@@ -104,18 +129,45 @@ internal fun <T : GalleryInfo> historyCandidates(rows: List<T>, queue: List<Musi
 internal object MusicHistory {
     private val lock = Mutex()
 
-    fun albums() = com.hippo.ehviewer.ui.screen.visibleHistoryRows().map { rows ->
-        rows.filter { it.category == com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC }
+    const val PAGE_SIZE = 200
+
+    suspend fun latestAlbum(): com.ehviewer.core.database.model.GalleryEntity? {
+        val limits = MutableStateFlow(PAGE_SIZE)
+        return albumPages(limits).first { page ->
+            if (page.rows.isNotEmpty() || !page.hasMore) return@first true
+            limits.value = page.limit + PAGE_SIZE
+            false
+        }.rows.firstOrNull()
     }
+
+    fun albums() = albumPages(flowOf(Int.MAX_VALUE - 1)).map { it.rows }
+
+    fun albumPages(limits: Flow<Int>) = combine(
+        EhDB.historyChanges.flatMapLatest {
+            historyPages(limits) { count, offset ->
+                EhDB.musicHistory(count, offset).onEach { (album, _) ->
+                    album.title = musicHistoryTitle(LocalHistory.fileNameOfHistory(album), album.title)
+                }
+            }
+        }.distinctUntilChanged(),
+        UsbVolumes.mounted.map { volumes -> volumes.map { it.uuid.lowercase() }.toSet() }.distinctUntilChanged(),
+        Settings.historyHideFolders.valueFlow(),
+        Settings.hiddenFileHistoryMode.valueFlow(),
+        Settings.browseManualHiddenItems.valueFlow(),
+    ) { page, mounted, stored, mode, manualHidden ->
+        val filterHidden = mode != Settings.HIDDEN_FILE_HISTORY_SHOW
+        val albums = page.rows.mapNotNull { (album, hidden) -> album.takeUnless { filterHidden && hidden } }
+        val connected = connectedHistoryRows(albums, mounted, emptyMap(), emptyMap())
+        val visible = HistoryHidePersist.withoutHiddenFolders(connected, stored, if (filterHidden) manualHidden else emptySet())
+        HistoryPage(visible, page.limit, page.hasMore)
+    }.flowOn(Dispatchers.Default)
 
     suspend fun remove(album: com.ehviewer.core.database.model.GalleryEntity) = lock.withLock {
         EhDB.deleteHistoryInfo(album)
     }
 
     suspend fun clear() = lock.withLock {
-        EhDB.historyListFlow.first()
-            .filter { it.category == com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC }
-            .forEach { EhDB.deleteHistoryInfo(it) }
+        EhDB.musicHistory(-1, 0).forEach { EhDB.deleteHistoryInfo(it.gallery) }
     }
 
     suspend fun load(gid: Long) = lock.withLock { EhDB.getVideoProgress(gid) }
@@ -243,7 +295,7 @@ internal object MusicHistory {
             if (song === songs.getOrNull(recorded) && anchor != null) anchor else read(song)
         }
         // The saved file identifies the group. Only search other groups if it moved.
-        val selected = if (anchor != null && songs[recorded].albumInfo(anchor).gid == info.gid) {
+        val selected = if (anchor != null && (songs[recorded].albumInfo(anchor).gid == info.gid || RESTORED_MUSIC_ALBUM in info.simpleTags.orEmpty())) {
             recorded
         } else {
             songs.indices.firstOrNull { i ->

@@ -71,7 +71,7 @@ object WebDavGateway {
     private const val PEEK_CONCURRENCY_MAX = 7
 
     /** Subfolder PROPFIND / zip-root fan-out. Advanced → WebDAV concurrent listing. */
-    private fun peekConcurrency(): Int = Settings.webDavConcurrentListing.value.coerceIn(3, PEEK_CONCURRENCY_MAX)
+    internal fun peekConcurrency(): Int = Settings.webDavConcurrentListing.value.coerceIn(3, PEEK_CONCURRENCY_MAX)
 
     fun sourceConfigKey(source: WebDavSourceEntity): String = "${source.id}|${source.baseUrl}|${source.pathPrefix}|${source.username}"
 
@@ -474,11 +474,12 @@ object WebDavGateway {
         source: WebDavSourceEntity,
         password: String,
         relativeDir: String,
+        includeDirectories: Boolean = false,
     ): List<RemoteChild> = withIOContext {
         if (ZipAsDirListing.splitZipBrowsePath(relativeDir) != null) return@withIOContext emptyList()
         WebDavClient.listChildren(source, password, relativeDir)
             .asSequence()
-            .filterNot { it.isDirectory || it.name.startsWith('.') || isProtectedSystemName(it.name) }
+            .filterNot { (!includeDirectories && it.isDirectory) || it.name.startsWith('.') || isProtectedSystemName(it.name) }
             .toList()
     }
 
@@ -490,18 +491,9 @@ object WebDavGateway {
         source: WebDavSourceEntity,
         password: String,
         relativeDir: String,
-    ): Pair<List<String>, List<String>> = withIOContext {
-        if (ZipAsDirListing.splitZipBrowsePath(relativeDir) != null) {
-            return@withIOContext emptyList<String>() to emptyList()
-        }
-        val children = WebDavClient.listChildren(source, password, relativeDir)
-        val files = ArrayList<String>()
-        val dirs = ArrayList<String>()
-        for (child in children) {
-            if (child.name.startsWith('.') || isProtectedSystemName(child.name)) continue
-            if (child.isDirectory) dirs += child.name else files += child.name
-        }
-        files.sorted() to dirs.sorted()
+    ): Pair<List<String>, List<String>> {
+        val (dirs, files) = listChildFiles(source, password, relativeDir, includeDirectories = true).partition { it.isDirectory }
+        return files.map { it.name }.sorted() to dirs.map { it.name }.sorted()
     }
 
     /**

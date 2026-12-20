@@ -7,6 +7,33 @@ import org.junit.Test
 
 class DirectoryListingVideoTagTest {
     @Test
+    fun singleIsoPromotesAsVideoAndRemainsAMusicCandidate() {
+        val entries = classifyRemoteListingWithPeeks(
+            "Movies",
+            listOf(RemoteChild("Film", true), RemoteChild("Second.ISO", false)),
+            mapOf("Film" to listOf(RemoteChild("First.iso", false))),
+        )
+        val video = entries.filterRemoteByContentMode(BrowseContentMode.Video, false)
+        assertTrue(video.none { it is BrowseEntryRemote.Directory })
+        assertEquals(setOf("Second.ISO", "Film/First.iso"), video.filterIsInstance<BrowseEntryRemote.VideoFile>().map { it.fileName }.toSet())
+        val folder = entries.filterRemoteByContentMode(BrowseContentMode.Folder, false)
+        assertEquals("Film", folder.filterIsInstance<BrowseEntryRemote.Directory>().single().name)
+        assertEquals("Second.ISO", folder.filterIsInstance<BrowseEntryRemote.VideoFile>().single().fileName)
+        val music = entries.filterRemoteByContentMode(BrowseContentMode.Music, false)
+        assertEquals(setOf("Second.ISO", "Film/First.iso"), music.filterIsInstance<BrowseEntryRemote.RegularFile>().map { it.fileName }.toSet())
+    }
+
+    @Test
+    fun explicitFilterCanStayEmptyWhileInitialModeFallsBack() {
+        val entries = listOf(BrowseEntryRemote.RegularFile("readme.txt"))
+        val initial = entries.filterRemoteByContentModeWithFolderFallback(BrowseContentMode.Video, false)
+        assertEquals(BrowseContentMode.Folder, initial.effectiveMode)
+        val chosen = entries.filterRemoteByContentModeWithFolderFallback(BrowseContentMode.Video, false, allowFolderFallback = false)
+        assertEquals(BrowseContentMode.Video, chosen.effectiveMode)
+        assertTrue(chosen.entries.isEmpty())
+    }
+
+    @Test
     fun deepFolder_isVideoNavigableLikeGallery() {
         // Library/Shows/Season1/Episode1/… — grand peek only sees another directory.
         val entries = classifyRemoteListingWithPeeks(

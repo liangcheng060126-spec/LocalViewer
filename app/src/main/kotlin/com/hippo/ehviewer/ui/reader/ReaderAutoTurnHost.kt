@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +64,14 @@ import com.hippo.ehviewer.Settings
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import me.saket.telephoto.zoomable.DoubleClickToZoomListener
+import me.saket.telephoto.zoomable.ZoomableState
+
+internal val LocalReaderAutoTurnActive = staticCompositionLocalOf { false }
+
+internal object ReaderAutoTurnNoopDoubleTap : DoubleClickToZoomListener {
+    override suspend fun onDoubleClick(state: ZoomableState, centroid: Offset) = Unit
+}
 
 /** A stable parent owns the hold, so replacing a page cannot cancel playback. */
 @Composable
@@ -159,7 +170,11 @@ internal fun ReaderAutoTurnHost(
         }
     }
     BoxWithConstraints(
-        modifier.pointerInput(documentKey, horizontalThreshold, enabled) {
+        modifier
+            .pointerInput(active) {
+                detectTapGestures(onDoubleTap = { if (active) active = false })
+            }
+            .pointerInput(documentKey, horizontalThreshold, enabled) {
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -246,7 +261,9 @@ internal fun ReaderAutoTurnHost(
             }
         },
     ) {
-        content()
+        CompositionLocalProvider(LocalReaderAutoTurnActive provides active) {
+            content()
+        }
         if (active) {
             val railHeight = (maxHeight * 0.72f).coerceIn(120.dp, 300.dp)
             val expandLabel = stringResource(R.string.reader_auto_turn_expand)

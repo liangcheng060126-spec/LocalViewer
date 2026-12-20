@@ -214,6 +214,8 @@ import com.hippo.ehviewer.ui.reader.applyPagerContentAlignment
 import com.hippo.ehviewer.ui.reader.doubleTapAction
 import com.hippo.ehviewer.ui.reader.ReaderAutoTurnHost
 import com.hippo.ehviewer.ui.reader.ReaderAutoTurnMode
+import com.hippo.ehviewer.ui.reader.LocalReaderAutoTurnActive
+import com.hippo.ehviewer.ui.reader.ReaderAutoTurnNoopDoubleTap
 import androidx.compose.foundation.gestures.scrollBy
 import com.hippo.ehviewer.ui.reader.dualFirstPageIndex
 import com.hippo.ehviewer.ui.reader.dualLeftRight
@@ -2583,6 +2585,11 @@ private fun PdfReaderScreen(
                         canScroll
                     },
                 ) {
+                    val childDoubleTap = if (LocalReaderAutoTurnActive.current) {
+                        ReaderAutoTurnNoopDoubleTap
+                    } else {
+                        doubleTap
+                    }
                     var viewportBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
                     BoxWithConstraints(
                         modifier = Modifier
@@ -2767,7 +2774,7 @@ private fun PdfReaderScreen(
                                                 isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
                                                 isVertical = readingMode == ReadingModeType.VERTICAL,
                                                 onClick = pageClick,
-                                                onDoubleClick = doubleTap,
+                                                onDoubleClick = childDoubleTap,
                                             )
                                         }
                                     }
@@ -2809,7 +2816,7 @@ private fun PdfReaderScreen(
                                             scaleType = vectorScaleType,
                                             isRtl = readingMode == ReadingModeType.RIGHT_TO_LEFT,
                                             isVertical = readingMode == ReadingModeType.VERTICAL,
-                                            onDoubleClick = doubleTap,
+                                            onDoubleClick = childDoubleTap,
                                             onClick = pageClick,
                                             styleGeneration = ebookStyleGen,
                                             containPage = isEbook,
@@ -2953,7 +2960,7 @@ private fun PdfReaderScreen(
                                     isVertical = readingMode == ReadingModeType.VERTICAL,
                                     styleGeneration = ebookStyleGen,
                                     onClick = pageClick,
-                                    onDoubleClick = doubleTap,
+                                    onDoubleClick = childDoubleTap,
                                     onRenderZoom = { dualZoom = it },
                                     aspectOf = { index ->
                                         val fromImage = imageLoader?.pages?.getOrNull(index)?.layoutAspect ?: 0f

@@ -1013,15 +1013,20 @@ fun BrowseVideoRow(
     sizeBytes: Long = 0L,
     lastModifiedMs: Long = 0L,
     overflow: BrowseOverflowActions? = null,
+    folderCover: BrowseCover? = null,
+    thumbRetryKey: Any? = null,
+    typeLabel: String = browseFileExtensionLabel(fileName),
+    showFileName: Boolean = false,
 ) {
     val leadMod = GalleryGridDefaults.listLeadModifier(isGallery = false)
     val leadHeight = GalleryGridDefaults.listLeadHeight(isGallery = false)
     BrowseFolderListItem(
         headlineContent = { Text(name) },
         supportingContent = {
+            if (showFileName && fileName != name) Text(fileName)
             Text(
                 browseListSupportingLine(
-                    typeLabel = browseFileExtensionLabel(fileName),
+                    typeLabel = typeLabel,
                     sizeBytes = sizeBytes,
                     lastModifiedMs = lastModifiedMs,
                 ),
@@ -1033,6 +1038,9 @@ fun BrowseVideoRow(
                 modifier = leadMod.clip(ShapeDefaults.Medium),
                 iconSize = BrowseListLeadingIconSize,
                 allowRemoteFetch = allowRemoteFetch,
+                decodeSizePx = if (folderCover != null) CoverThumb.listDecodePx() else null,
+                folderCover = folderCover,
+                thumbRetryKey = thumbRetryKey,
             )
         },
         trailingContent = overflow?.let { actions ->
@@ -1090,7 +1098,7 @@ fun BrowseFileRow(
     lastModifiedMs: Long = 0L,
     overflow: BrowseOverflowActions? = null,
     musicDetails: String? = null,
-    showFileMetadata: Boolean = true,
+    typeLabel: String = browseFileExtensionLabel(fileName),
     showFileName: Boolean = true,
     durationMs: Long? = null,
     artwork: (@Composable (Modifier) -> Unit)? = null,
@@ -1110,17 +1118,15 @@ fun BrowseFileRow(
         },
         supportingContent = {
             if (!musicDetails.isNullOrBlank()) Text(musicDetails)
-            if (showFileMetadata) {
-                if (musicDetails != null && showFileName && fileName != name) Text(fileName)
-                Text(
-                    browseListSupportingLine(
-                        typeLabel = browseFileExtensionLabel(fileName),
-                        durationMs = durationMs,
-                        sizeBytes = sizeBytes,
-                        lastModifiedMs = lastModifiedMs,
-                    ),
-                )
-            }
+            if (musicDetails != null && showFileName && fileName != name) Text(fileName)
+            Text(
+                browseListSupportingLine(
+                    typeLabel = typeLabel,
+                    durationMs = durationMs,
+                    sizeBytes = sizeBytes,
+                    lastModifiedMs = lastModifiedMs,
+                ),
+            )
         },
         leadingContent = {
             if (artwork != null) {
@@ -1459,6 +1465,9 @@ fun BrowseVideoGridItem(
     /** Long-press → open in external app; defaults to [onClick]. */
     onLongClick: (() -> Unit)? = null,
     overflow: BrowseOverflowActions? = null,
+    folderCover: BrowseCover? = null,
+    thumbRetryKey: Any? = null,
+    badge: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     BrowseGridCell(
         name = name,
@@ -1472,7 +1481,10 @@ fun BrowseVideoGridItem(
                 Modifier.fillMaxSize(),
                 BrowseGridPlaceholderIconSize,
                 allowRemoteFetch,
+                folderCover = folderCover,
+                thumbRetryKey = thumbRetryKey,
             )
+            if (badge != null) Box(Modifier.fillMaxSize(), content = badge)
         },
     )
 }
@@ -1485,7 +1497,21 @@ internal fun BrowseVideoThumbnail(
     allowRemoteFetch: Boolean = true,
     decodeSizePx: Int? = null,
     loaded: MutableState<Boolean>? = null,
+    folderCover: BrowseCover? = null,
+    thumbRetryKey: Any? = null,
 ) {
+    if (folderCover != null) {
+        BrowseCoverThumb(
+            cover = folderCover,
+            modifier = modifier,
+            placeholderSize = iconSize,
+            decodeSizePx = decodeSizePx ?: GalleryGridDefaults.gridDecodePx(),
+            retryKey = thumbRetryKey,
+            allowRemoteFetch = allowRemoteFetch,
+            placeholderIcon = Icons.Default.Movie,
+        )
+        return
+    }
     val context = LocalContext.current
     val downloadNetworkVideoThumbs by Settings.downloadNetworkVideoThumbs.collectAsState()
     val extractEnabled by VideoThumbnail.extractEnabled.collectAsState()

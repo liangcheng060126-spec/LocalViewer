@@ -67,6 +67,7 @@ import com.ehviewer.core.ui.component.FastScrollLazyVerticalGrid
 import com.ehviewer.core.ui.util.thenIf
 import com.ehviewer.core.util.launch
 import com.ehviewer.core.util.launchIO
+import com.ehviewer.core.util.launchUI
 import com.ehviewer.core.util.withIOContext
 import com.ehviewer.core.util.withUIContext
 import com.hippo.ehviewer.EhDB
@@ -96,7 +97,6 @@ import com.hippo.ehviewer.library.LocalHistory
 import com.hippo.ehviewer.library.NetworkFolderIndexCache
 import com.hippo.ehviewer.library.ReaderGalleryPlaylist
 import com.hippo.ehviewer.library.RemoteArchiveOpen
-import com.hippo.ehviewer.library.SavedExplorerPaths
 import com.hippo.ehviewer.library.TransferLocation
 import com.hippo.ehviewer.library.VideoThumbnail
 import com.hippo.ehviewer.library.VideoThumbnailSource
@@ -193,6 +193,8 @@ import com.hippo.ehviewer.ui.music.MusicCell
 import com.hippo.ehviewer.ui.music.rememberMusicFolder
 import com.hippo.ehviewer.ui.navToReader
 import com.hippo.ehviewer.ui.navToWebDavFolderReader
+import com.hippo.ehviewer.ui.player.DiscBrowser
+import com.hippo.ehviewer.ui.player.InternalVideoSource
 import com.hippo.ehviewer.ui.reader.ReaderScreenArgs
 import com.hippo.ehviewer.ui.reader.convertWebDavStill
 import com.hippo.ehviewer.ui.reader.exportStillToDirectory
@@ -358,7 +360,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
 
     fun dirRelative(name: String): String = if (relativeDir.isEmpty()) name else WebDavGateway.joinRelative(relativeDir, name)
 
-    fun openRemoteFolderInNewTab(name: String, switchTo: Boolean = false) {
+    fun openRemoteFolderInNewTab(name: String) {
         val segments = dirRelative(name).split('/').filter { it.isNotEmpty() }
         ExplorerWindows.openRemoteInBackground(
             ExplorerWindows.Kind.WebDav,
@@ -366,18 +368,10 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
             source?.displayName.orEmpty(),
             segments,
         )
-        if (switchTo) {
-            ExplorerWindows.windowOnPath(ExplorerWindows.Kind.WebDav, sourceId, dirRelative(name))
-                ?.let { ExplorerWindows.activateFolderTab(it) }
-        }
     }
 
-    fun saveRemoteFolderToPaths(name: String) {
-        SavedExplorerPaths.remember(
-            ExplorerWindows.Kind.WebDav,
-            sourceId,
-            dirRelative(name),
-        )
+    fun saveRemoteFolderToPaths(name: String, pressedFolder: BrowseEntryRemote.Directory? = null) {
+        launchUI { context.saveExplorerPath(ExplorerWindows.Kind.WebDav, sourceId, dirRelative(name), name, pressedFolder) }
     }
 
     fun toggleDirFavorite(name: String, coverFileName: String? = null) {
@@ -430,8 +424,44 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
     val showVirtualGalleries = filterPreview.virtualGalleries ?: savedVirtualGalleries
     val effectiveSquareGridMode = rememberEffectiveSquareGridMode(folderId)
     val maxVirtualGallerySubfolders by Settings.browseVirtualGalleryMaxSubfolders.collectAsState()
+
+    /**
+     * True after a successful full/slim list of the currently shown directory in this process.
+     * Disk-hydrated (old) listings stay false so UI withholds network thumbs.
+     */
+    var listingSessionCurrent by remember { mutableStateOf(false) }
+    val visibleEntries = remember(displayEntries, folderId, manualHiddenKeys) {
+        displayEntries.withManualHidden(folderId, manualHiddenKeys)
+    }
+    var scanningDiscs by remember(folderId) { mutableStateOf(false) }
+    val discEntries = remember(visibleEntries, contentMode, showHiddenFiles, showVirtualGalleries) {
+        if (contentMode == BrowseContentMode.Music && showVirtualGalleries) {
+            visibleEntries + visibleEntries.filterRemoteByContentMode(contentMode, showHiddenFiles)
+                .filterIsInstance<BrowseEntryRemote.RegularFile>().filter { it.promotedMusic != null && it.name.endsWith(".iso", true) }
+        } else {
+            visibleEntries
+        }
+    }
+    val scannedDiscs = rememberVideoDiscs(
+        discEntries,
+        com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey("webdav", sourceId, relativeDir),
+        contentMode,
+        virtual == BrowseVirtualKind.None && listedDir == relativeDir && (listingSessionCurrent || contentMode == BrowseContentMode.Video),
+        showHiddenFiles,
+        cacheOnly = !listingSessionCurrent,
+        onScanning = { scanningDiscs = it },
+    ) { entry ->
+        com.hippo.ehviewer.ui.player.InternalVideoSource.WebDav(sourceId, joinRemoteArchivePath(relativeDir, "", requireNotNull(entry.pathInFolder())))
+    }
+    val discs = scannedDiscs.videos.filter { it.name.contains(search.keyword.trim(), ignoreCase = true) }
+    val discNames = discs.mapTo(mutableSetOf()) { it.name }
+    val allowFolderFallback = filterPreview.explicitMode != contentMode && discs.isEmpty() && scannedDiscs.ready
     val filteredResult = remember(
-        displayEntries,
+        visibleEntries,
+        discNames,
+        scannedDiscs.sacds,
+        scannedDiscs.pendingIsos,
+        allowFolderFallback,
         search.keyword,
         contentMode,
         showSmallGalleries,
@@ -444,7 +474,13 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
         virtual,
     ) {
         val liveSearch = search.keyword.trim().isNotEmpty()
-        val taggedEntries = displayEntries.withManualHidden(folderId, manualHiddenKeys)
+        val taggedEntries = visibleEntries.map { entry ->
+            if (entry is BrowseEntryRemote.VideoFile && scannedDiscs.asFile(entry.fileName, contentMode, discNames)) {
+                BrowseEntryRemote.RegularFile(entry.name, entry.fileName, entry.size, entry.lastModifiedMs, entry.hidden, entry.manualHidden, entry.virtual)
+            } else {
+                entry
+            }
+        }
         val result = when (virtual) {
             BrowseVirtualKind.PhotoGrid ->
                 BrowseFilteredEntries(
@@ -484,6 +520,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
             BrowseVirtualKind.None,
             ->
                 taggedEntries.filterRemoteByContentModeWithFolderFallback(
+                    allowFolderFallback = allowFolderFallback,
                     mode = contentMode,
                     showHidden = showHiddenFiles,
                     showVirtualGalleries = showVirtualGalleries,
@@ -495,6 +532,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
         }
         BrowseFilteredEntries(
             result.entries.filterByBrowseSearch(search.keyword) { it.name }.mapNotNull { entry ->
+                if (result.effectiveMode == BrowseContentMode.Music && entry is BrowseEntryRemote.RegularFile && !scannedDiscs.allowMusic(entry)) return@mapNotNull null
                 val origin = (entry as? BrowseEntryRemote.RegularFile)?.promotedMusic ?: return@mapNotNull entry
                 if (!com.hippo.ehviewer.library.BrowseManualHidePersist.isHiddenUnderFolder(folderId, "${origin.folder}/${entry.name}", manualHiddenKeys)) {
                     entry
@@ -644,12 +682,6 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
      */
     var refreshToken by remember { mutableStateOf(0) }
     var forceNextLoad by remember { mutableStateOf(false) }
-
-    /**
-     * True after a successful full/slim list of the currently shown directory in this process.
-     * Disk-hydrated (old) listings stay false so UI withholds network thumbs.
-     */
-    var listingSessionCurrent by remember { mutableStateOf(false) }
 
     /**
      * Paint session-cache listing immediately when changing path (go up / enter).
@@ -1140,7 +1172,13 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
     }
 
     val hideBackToFab by Settings.hideBackToFab.collectAsState()
+    var openedDisc by remember(folderId, virtual, contentMode) { mutableStateOf<DiscBrowser?>(null) }
+    val disc = openedDisc
     fun onTopBarBack() {
+        if (disc != null) {
+            openedDisc = disc.parent
+            return
+        }
         if (musicAlbum != null) {
             musicAlbum = null
             return
@@ -1639,6 +1677,8 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
         launchIO {
             recordCurrentBrowseFolderHistory(src.id, actualName)
             LocalHistory.recordWebDavFile(src.id, remote, title = actualName)
+        }
+        launchIO {
             try {
                 OpenFileExternally.playWebDav(
                     context = context,
@@ -2537,7 +2577,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                         if (search.active) {
                             BrowseTopBarSearchField(state = search, hint = searchHint)
                         } else {
-                            BrowseTopBarFolderTitle(musicAlbum?.title ?: title, onClick = scrollToTop::scroll)
+                            BrowseTopBarFolderTitle(disc?.name ?: musicAlbum?.title ?: title, onClick = scrollToTop::scroll)
                         }
                     },
                     windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top),
@@ -2616,7 +2656,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
         CompositionLocalProvider(LocalSquareGridModeOverride provides effectiveSquareGridMode) {
             var scanningMusic by remember(folderId) { mutableStateOf(false) }
             PullToRefreshBox(
-                isRefreshing = refreshing || loading || scanningMusic,
+                isRefreshing = refreshing || loading || scanningMusic || scanningDiscs,
                 onRefresh = {
                     refreshing = true
                     requestForceReload()
@@ -2628,7 +2668,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                     .then(scrollToTop.fadeModifier()),
             ) {
                 when {
-                    loading && (entries.isEmpty() || listedDir != relativeDir) -> {
+                    !scannedDiscs.ready || (loading && (entries.isEmpty() || listedDir != relativeDir)) -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularWavyProgressIndicator()
                         }
@@ -2639,7 +2679,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                     displayEntries.isEmpty() && searchHits.isEmpty() && !searching -> {
                         BrowseEmptyHint(stringResource(R.string.folder_empty))
                     }
-                    filteredEntries.isEmpty() && searchHits.isEmpty() && !searching &&
+                    discs.isEmpty() && filteredEntries.isEmpty() && searchHits.isEmpty() && !searching &&
                         search.submittedKeyword.isEmpty() -> {
                         BrowseEmptyHint(stringResource(R.string.folder_empty))
                     }
@@ -2652,8 +2692,9 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                         val browseSortMode = BrowseSortMode.fromPref(browseSortModePref)
                         val browseSortAscending by Settings.browseSortAscending.collectAsState()
                         val autoMode = effectiveContentMode == BrowseContentMode.Auto
-                        val sections = remember(filteredEntries, effectiveContentMode) {
-                            filteredEntries.toRemoteBrowseSections(effectiveContentMode)
+                        val sections = remember(filteredEntries, effectiveContentMode, discNames) {
+                            val rows = if (discNames.isEmpty()) filteredEntries else filteredEntries.filterNot { it.inDisc(discNames) }
+                            rows.toRemoteBrowseSections(effectiveContentMode)
                         }
                         // Folder listing follows the folder-view Name/Date/Size setting.
                         val dirsRaw = sections.directories
@@ -2749,7 +2790,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                         val music = rememberMusicFolder(
                             onScanning = { scanningMusic = it },
                             folderKey = com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey("webdav", sourceId, relativeDir),
-                            files = files,
+                            files = files.filter { scannedDiscs.allowMusic(it) },
                             fileListing = effectiveContentMode == BrowseContentMode.Folder,
                             musicMode = effectiveContentMode == BrowseContentMode.Music,
                             group = (autoMode || effectiveContentMode == BrowseContentMode.Music) && !folderSelect.selecting,
@@ -2786,6 +2827,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                             }
                         }
                         val album = musicAlbum
+                        BackHandler(enabled = disc != null) { openedDisc = disc?.parent }
                         BackHandler(enabled = album != null) { musicAlbum = null }
                         val visibleFiles = files.filterNot { it in music.tracks }
                         val musicFiles = music.musicFiles
@@ -2892,9 +2934,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                         modifier = itemMod,
                                         name = entry.name,
                                         onClick = { enterDir(entry.relativeName, fromSearch = fromSearch) },
-                                        onLongClick = {
-                                            openRemoteFolderInNewTab(entry.relativeName, switchTo = true)
-                                        },
+                                        onLongClick = { saveRemoteFolderToPaths(entry.relativeName, pressedFolder = entry) },
                                         showFavoriteStar = isDirFavorite(entry.relativeName),
                                         cover = dirCoverFor(entry),
                                         showFolderThumb = browseFolderThumbs,
@@ -2913,9 +2953,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                         modifier = itemMod,
                                         name = entry.name,
                                         onClick = { enterDir(entry.relativeName, fromSearch = fromSearch) },
-                                        onLongClick = {
-                                            openRemoteFolderInNewTab(entry.relativeName, switchTo = true)
-                                        },
+                                        onLongClick = { saveRemoteFolderToPaths(entry.relativeName, pressedFolder = entry) },
                                         cover = dirCoverFor(entry),
                                         showFolderThumb = browseFolderThumbs,
                                         thumbRetryKey = refreshToken,
@@ -3054,6 +3092,11 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                     )
                                 }
                                 is BrowseEntryRemote.RegularFile -> {
+                                    val browseIso: (() -> Unit)? = if (entry.name.endsWith(".iso", true)) {
+                                        { openedDisc = DiscBrowser(InternalVideoSource.WebDav(sourceId, joinRemoteArchivePath(relativeDir, "", entry.fileName))) }
+                                    } else {
+                                        null
+                                    }
                                     val isImage = isImageFileName(
                                         entry.fileName.substringAfterLast('/'),
                                     )
@@ -3083,7 +3126,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                                 thumbRetryKey = refreshToken,
                                                 allowRemoteFetch = allowRemoteThumbs,
                                                 onClick = { openFolderImage(entry) },
-                                                onLongClick = { openExternalFile(entry.fileName) },
+                                                onLongClick = browseIso ?: { openExternalFile(entry.fileName) },
                                                 overflow = fileOverflow(entry.fileName, entry.size, entry.lastModifiedMs),
                                             )
                                         } else {
@@ -3091,7 +3134,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                                 modifier = itemMod,
                                                 name = entry.name,
                                                 onClick = { openListedFile(entry.fileName) },
-                                                onLongClick = { openExternalFile(entry.fileName) },
+                                                onLongClick = browseIso ?: { openExternalFile(entry.fileName) },
                                                 overflow = fileOverflow(entry.fileName, entry.size, entry.lastModifiedMs),
                                             )
                                         }
@@ -3110,7 +3153,7 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                                     openListedFile(entry.fileName)
                                                 }
                                             },
-                                            onLongClick = { openExternalFile(entry.fileName) },
+                                            onLongClick = browseIso ?: { openExternalFile(entry.fileName) },
                                             fileName = entry.fileName,
                                             sizeBytes = entry.size,
                                             lastModifiedMs = entry.lastModifiedMs,
@@ -3192,11 +3235,26 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                             }
                         }
 
+                        val discDirs = remember(visibleEntries, discs.isEmpty()) {
+                            if (discs.isEmpty()) emptyMap() else visibleEntries.filterIsInstance<BrowseEntryRemote.Directory>().associateBy { it.relativeName }
+                        }
                         fun LazyGridScope.contentSections(grid: Boolean): Boolean = browseFolderSections(
                             grid = grid,
                             music = music,
                             mode = effectiveContentMode,
                             openAlbum = { musicAlbum = it },
+                            discs = discs,
+                            discCover = { name ->
+                                if (browseFolderThumbs) discDirs[name]?.let { dir -> DiscCover(dirCoverFor(dir), allowRemoteThumbs, refreshToken) } else null
+                            },
+                            discOverflow = { item ->
+                                if (item.name.endsWith(".iso", true)) {
+                                    fileOverflow(item.name, item.lookup?.size ?: 0L, item.lookup?.modified ?: 0L)
+                                } else {
+                                    dirOverflow(item.name, lastModifiedMs = item.lookup?.modified ?: 0L)
+                                }
+                            },
+                            openDisc = { openedDisc = DiscBrowser(it) },
                             albumPicks = ::picksFor,
                             directories = dirs,
                             galleries = galleries,
@@ -3294,6 +3352,11 @@ fun AnimatedVisibilityScope.WebDavBrowserScreen(
                                         overflow = fileOverflow(file.fileName, file.size, file.lastModifiedMs),
                                     )
                                 }
+                            }
+                        } else if (disc != null) {
+                            DiscFileList(disc, Modifier.nestedScroll(scrollBehavior.nestedScrollConnection).fillMaxSize(), { openedDisc = it }) {
+                                openedDisc = null
+                                musicAlbum = it
                             }
                         } else if (album != null) {
                             val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()

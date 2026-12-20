@@ -62,6 +62,24 @@
         <item>@string/history_listing_pdf</item>
         <item>@string/history_listing_textbook</item>
     </string-array>
+    <string-array name="history_page_entries" translatable="false">
+        <item>500</item>
+        <item>1000</item>
+        <item>1500</item>
+        <item>2000</item>
+        <item>2500</item>
+        <item>3000</item>
+    </string-array>
+
+    <integer-array name="history_page_values" translatable="false">
+        <item>500</item>
+        <item>1000</item>
+        <item>1500</item>
+        <item>2000</item>
+        <item>2500</item>
+        <item>3000</item>
+    </integer-array>
+
     <integer-array name="history_listing_values">
         <item>0</item>
         <item>1</item>
@@ -889,6 +907,17 @@
         <item>-1</item>
     </integer-array>
 
+    <string-array name="media3_smart_history_entries">
+        <item>@string/settings_media3_frame_grab_off</item>
+        <item>@string/media3_history_folder</item>
+        <item>@string/media3_history_tree</item>
+    </string-array>
+    <integer-array name="media3_smart_history_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </integer-array>
+
     <string-array name="media3_frame_grab_entries">
         <item>@string/settings_media3_frame_grab_off</item>
         <item>@string/settings_media3_frame_grab_on</item>
@@ -900,18 +929,6 @@
         <item>1</item>
         <item>2</item>
         <item>3</item>
-    </integer-array>
-
-    <string-array name="media3_playback_resume_entries" translatable="false">
-        <item>@string/settings_media3_playback_resume_auto</item>
-        <item>@string/settings_media3_playback_resume_on</item>
-        <item>@string/settings_media3_playback_resume_off</item>
-    </string-array>
-
-    <integer-array name="media3_playback_resume_values" translatable="false">
-        <item>0</item>
-        <item>1</item>
-        <item>2</item>
     </integer-array>
 
     <string-array name="media3_hdr_tone_mapping_entries">

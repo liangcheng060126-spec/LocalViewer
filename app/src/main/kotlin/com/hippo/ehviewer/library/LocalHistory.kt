@@ -8,6 +8,7 @@ import com.ehviewer.core.model.GalleryInfo.Companion.NOT_FAVORITED
 import com.ehviewer.core.util.withIOContext
 import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.Settings
+import com.hippo.ehviewer.backup.musicAlbumKeyTag
 import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.webdav.WebDavRepository
 import kotlinx.coroutines.flow.first
@@ -117,6 +118,7 @@ object LocalHistory {
             title = title,
             category = HISTORY_FILE_CATEGORY_MUSIC,
             uploader = location,
+            simpleTags = listOf(musicAlbumKeyTag(albumKey)),
         )
     }
 
@@ -252,6 +254,7 @@ object LocalHistory {
     fun isHistoryVideo(info: GalleryInfo): Boolean {
         if (isBrowseDirectory(info)) return false
         if (info.category == HISTORY_FILE_CATEGORY_VIDEO) return true
+        if (info.category == HISTORY_FILE_CATEGORY_MUSIC) return false
         return isVideoFileName(info.title.orEmpty()) || isVideoFileName(fileNameOfHistory(info))
     }
 
@@ -260,6 +263,7 @@ object LocalHistory {
      * Privacy “save ebook history” gate. Directory pins are never ebooks.
      */
     fun isHistoryEbook(info: GalleryInfo): Boolean {
+        if (info.category == HISTORY_FILE_CATEGORY_MUSIC || info.category == HISTORY_FILE_CATEGORY_VIDEO) return false
         if (isBrowseDirectory(info)) return false
         val title = info.title.orEmpty()
         val name = fileNameOfHistory(info)
@@ -1029,10 +1033,11 @@ object LocalHistory {
         path: String,
         title: String? = null,
         thumbKey: String? = null,
+        confirmedVideo: Boolean = false,
     ) {
         val name = title?.ifBlank { null }
             ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { "File" }
-        val isVideo = isVideoFileName(name) || isVideoFileName(path)
+        val isVideo = confirmedVideo || isVideoFileName(name) || isVideoFileName(path)
         val cover = thumbKey
             ?: if (isVideo) HistoryThumbKey.videoLocal(path) else null
         val gid = stableGalleryId(0L, "local-file:$path")
@@ -1056,11 +1061,12 @@ object LocalHistory {
         remotePath: String,
         title: String? = null,
         thumbKey: String? = null,
+        confirmedVideo: Boolean = false,
     ) {
         val rel = normalizeRel(remotePath)
         val name = title?.ifBlank { null }
             ?: rel.substringAfterLast('/').ifEmpty { "File" }
-        val isVideo = isVideoFileName(name) || isVideoFileName(rel)
+        val isVideo = confirmedVideo || isVideoFileName(name) || isVideoFileName(rel)
         val cover = thumbKey
             ?: if (isVideo) HistoryThumbKey.videoSmb(sourceId, rel) else null
         val gid = stableGalleryId(sourceId, "smbf:$rel")
@@ -1084,11 +1090,12 @@ object LocalHistory {
         remotePath: String,
         title: String? = null,
         thumbKey: String? = null,
+        confirmedVideo: Boolean = false,
     ) {
         val rel = normalizeRel(remotePath)
         val name = title?.ifBlank { null }
             ?: rel.substringAfterLast('/').ifEmpty { "File" }
-        val isVideo = isVideoFileName(name) || isVideoFileName(rel)
+        val isVideo = confirmedVideo || isVideoFileName(name) || isVideoFileName(rel)
         val cover = thumbKey
             ?: if (isVideo) HistoryThumbKey.videoWebdav(sourceId, rel) else null
         val gid = stableGalleryId(sourceId, "davf:$rel")

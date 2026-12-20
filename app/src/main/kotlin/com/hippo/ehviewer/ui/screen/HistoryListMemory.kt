@@ -15,10 +15,29 @@ import com.hippo.ehviewer.library.LocalHistory
 internal object HistoryListMemory {
     private val gate = Any()
     private var sourceRef: List<*> = emptyList<GalleryInfo>()
-    private var prepared: HistoryListBuild<*>? = null
+    private var prepared: Map<HistorySection, HistoryListBuild<*>> = emptyMap()
 
-    /** List/grid scroll across tab switches (History nav entry is destroyed on leave). */
-    private val scroll = mutableMapOf<String, HistoryScrollPosition>()
+    private val scroll = mutableMapOf<Pair<Int, HistorySection>, HistoryScrollPosition>()
+
+    // Shared across filters, independently of the per-section file positions.
+    private val headers = mutableMapOf<Pair<Int, HistoryListingMode>, HistoryHeaderPosition>()
+
+    fun saveHeader(listMode: Int, mode: HistoryListingMode, position: HistoryHeaderPosition) {
+        synchronized(gate) { headers[listMode to mode] = position }
+    }
+
+    fun header(listMode: Int, mode: HistoryListingMode) = synchronized(gate) {
+        headers[listMode to mode] ?: HistoryHeaderPosition()
+    }
+
+    fun saveScroll(listMode: Int, section: HistorySection, position: HistoryScrollPosition?) {
+        synchronized(gate) {
+            val key = listMode to section
+            if (position == null) scroll.remove(key) else scroll[key] = position
+        }
+    }
+
+    fun scroll(listMode: Int, section: HistorySection) = synchronized(gate) { scroll[listMode to section] }
 
     fun store(list: List<*>) {
         synchronized(gate) {
@@ -32,7 +51,7 @@ internal object HistoryListMemory {
     /** Exact snapshot, or the last list for this view while a newer source is prepared. */
     @Suppress("UNCHECKED_CAST")
     fun <T : GalleryInfo> display(source: List<T>, key: HistoryListKey): HistoryListBuild<T>? = synchronized(gate) {
-        val hit = prepared ?: return null
+        val hit = prepared[key.section] ?: return null
         if (hit.key != key) return null
         if (hit.source !== source && source.isEmpty()) return null
         hit as HistoryListBuild<T>
@@ -40,47 +59,46 @@ internal object HistoryListMemory {
 
     @Suppress("UNCHECKED_CAST")
     fun <T : GalleryInfo> peek(source: List<T>, key: HistoryListKey): HistoryListBuild<T>? = synchronized(gate) {
-        val hit = prepared ?: return null
+        val hit = prepared[key.section] ?: return null
         if (hit.source === source && hit.key == key) hit as HistoryListBuild<T> else null
     }
 
     fun <T : GalleryInfo> prepare(source: List<T>, key: HistoryListKey): HistoryListBuild<T> {
         peek(source, key)?.let { return it }
-        val built = buildHistoryList(source, key)
+        val built = buildHistorySections(source, key)
         synchronized(gate) {
-            val current = prepared
+            val current = prepared[key.section]
             if (current != null && current.source === source && current.key == key) {
                 @Suppress("UNCHECKED_CAST")
                 return current as HistoryListBuild<T>
             }
             prepared = built
         }
-        return built
-    }
-
-    fun saveScroll(listMode: Int, section: HistorySection, index: Int, offset: Int) {
-        synchronized(gate) {
-            scroll[scrollKey(listMode, section)] =
-                HistoryScrollPosition(index, offset.coerceAtLeast(0))
-        }
-    }
-
-    fun scroll(listMode: Int, section: HistorySection): HistoryScrollPosition? = synchronized(gate) {
-        scroll[scrollKey(listMode, section)]
+        return built.getValue(key.section)
     }
 
     fun resetForTest() {
         synchronized(gate) {
             sourceRef = emptyList<GalleryInfo>()
-            prepared = null
+            prepared = emptyMap()
             scroll.clear()
+            headers.clear()
         }
     }
-
-    private fun scrollKey(listMode: Int, section: HistorySection) = "$listMode#${section.name}"
 }
 
-internal data class HistoryScrollPosition(val index: Int, val offset: Int = 0)
+internal data class HistoryHeaderPosition(
+    val searchOffset: Int = 0,
+    val folderOffset: Int = 0,
+    val expanded: Boolean = false,
+    val folderIndex: Int = 0,
+    val folderScroll: Int = 0,
+    val filterScroll: Int = 0,
+    val section: HistorySection = HistorySection.All,
+)
+
+// File grid coordinates exclude the independently scrolling header.
+internal data class HistoryScrollPosition(val index: Int, val offset: Int, val limit: Int)
 
 internal data class HistoryListKey(
     val keyword: String,
@@ -97,31 +115,37 @@ internal data class HistoryListBuild<T : GalleryInfo>(
     val shownFiles: List<T>,
 )
 
-internal fun <T : GalleryInfo> buildHistoryList(source: List<T>, key: HistoryListKey): HistoryListBuild<T> {
-    val filtered = if (key.keyword.isEmpty()) {
-        source
-    } else {
-        source.filter { info ->
-            info.title?.contains(key.keyword, ignoreCase = true) == true ||
-                info.titleJpn?.contains(key.keyword, ignoreCase = true) == true
-        }
-    }
+internal fun <T : GalleryInfo> buildHistoryList(source: List<T>, key: HistoryListKey): HistoryListBuild<T> = buildHistorySections(source, key).getValue(key.section)
+
+// Keep the directory pins and file references shared across filters for one search.
+private fun <T : GalleryInfo> buildHistorySections(source: List<T>, key: HistoryListKey): Map<HistorySection, HistoryListBuild<T>> {
     val directories = ArrayList<T>()
     val files = ArrayList<T>()
-    for (info in filtered) {
-        if (LocalHistory.isBrowseDirectory(info)) directories.add(info) else files.add(info)
+    val categories = HistorySection.categories.associateWith { ArrayList<T>() }
+    val defaults = ArrayList<T>()
+    for (info in source) {
+        if (key.keyword.isNotEmpty() &&
+            info.title?.contains(key.keyword, ignoreCase = true) != true &&
+            info.titleJpn?.contains(key.keyword, ignoreCase = true) != true
+        ) {
+            continue
+        }
+        if (LocalHistory.isBrowseDirectory(info)) {
+            directories.add(info)
+            continue
+        }
+        files.add(info)
+        if (key.listingMode == HistoryListingMode.Omni) continue
+        val type = historyFileType(info, key.listingMode)
+        categories.getValue(type).add(info)
+        if (type.bit and key.defaultMask != 0) defaults.add(info)
     }
-    val shown = filterHistoryFileItems(
-        files,
-        key.section,
-        listingMode = key.listingMode,
-        defaultMask = key.defaultMask,
-    )
-    return HistoryListBuild(
-        source = source,
-        key = key,
-        directories = directories,
-        files = files,
-        shownFiles = shown,
-    )
+    return HistorySection.entries.associateWith { section ->
+        val shown = when {
+            key.listingMode == HistoryListingMode.Omni || section == HistorySection.All -> files
+            section == HistorySection.Media -> defaults
+            else -> categories.getValue(section)
+        }
+        HistoryListBuild(source, key.copy(section = section), directories, files, shown)
+    }
 }

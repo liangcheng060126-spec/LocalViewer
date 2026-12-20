@@ -54,7 +54,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import me.saket.telephoto.zoomable.OverzoomEffect
 import me.saket.telephoto.zoomable.Viewport
 import me.saket.telephoto.zoomable.ZoomLimit
@@ -62,10 +61,10 @@ import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.ZoomableState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import me.saket.telephoto.zoomable.spatial.CoordinateSpace
-import me.saket.telephoto.zoomable.zoomable
 
 @Composable
-fun PagerViewer(
+internal fun PagerViewer(
+    tapPolicy: ReaderTapPolicy,
     pagerState: PagerState,
     isRtl: Boolean,
     isVertical: Boolean,
@@ -103,8 +102,8 @@ fun PagerViewer(
             pagerState.layoutInfo.viewportSize.toSize()
         }
     }
-    val doubleTap = remember(isRtl, navigator, onPrevFolder, onNextFolder, onBack) {
-        doubleTapAction(
+    val doubleTapListener = remember(isRtl, navigator, onPrevFolder, onNextFolder, onBack) {
+        GalleryDoubleTap(
             isRtl = isRtl,
             getViewportSize = {
                 // Prefer live pager viewport; fall back to last known layoutSize
@@ -117,6 +116,7 @@ fun PagerViewer(
             onBack = onBack,
         )
     }
+    val taps = rememberReaderTaps(doubleTapListener, tapPolicy)
     // Vertical is never RTL; dual spreads still use LTR left/right order.
     val dualRtl = isRtl && !isVertical
     val canScroll = realPageCount > 0
@@ -146,7 +146,7 @@ fun PagerViewer(
                 slideshowAutoScroll = slideshowAutoScroll,
                 onSelectPage = onSelectPage,
                 onMenuRegionClick = onMenuRegionClick,
-                onDoubleClick = doubleTap,
+                taps = taps,
                 scope = scope,
             )
         } else {
@@ -166,7 +166,7 @@ fun PagerViewer(
                 slideshowAutoScroll = slideshowAutoScroll,
                 onSelectPage = onSelectPage,
                 onMenuRegionClick = onMenuRegionClick,
-                onDoubleClick = doubleTap,
+                taps = taps,
                 scope = scope,
             )
         }
@@ -183,7 +183,7 @@ fun PagerViewer(
         content()
     }
     Box(
-        modifier = modifier.readerDiscretePageSwipes(
+        modifier = modifier.readerFastTaps(taps, onMenuRegionClick).readerDiscretePageSwipes(
             enabled = canScroll && (slideshow || transitionModifier.type != 0),
             vertical = isVertical,
             rtl = isRtl,
@@ -246,7 +246,7 @@ private fun DualPageContainer(
     slideshowAutoScroll: SlideshowAutoScrollState?,
     onSelectPage: (Page) -> Unit,
     onMenuRegionClick: () -> Unit,
-    onDoubleClick: DoubleClickToZoomListener,
+    taps: ReaderTaps,
     scope: CoroutineScope,
 ) {
     @Suppress("NAME_SHADOWING")
@@ -340,7 +340,7 @@ private fun DualPageContainer(
                 val distance = size.width
                 val bounds = size.toRect()
                 when (navigator().getAction(Offset(x / w, y / h))) {
-                    NavigationRegion.MENU -> onMenuRegionClick()
+                    NavigationRegion.MENU -> if (taps.listener == null) onMenuRegionClick()
                     NavigationRegion.NEXT -> {
                         val canPan = if (isRtl) panRight(distance, bounds) else panLeft(distance, bounds)
                         if (!canPan) moveToNext()
@@ -365,6 +365,7 @@ private fun DualPageContainer(
     }
 
     val currentOnTap by rememberUpdatedState(onTap)
+    val fastPair = taps.pair
     val pressHoldZoom = rememberPressHoldZoom(zoomableState, onFallbackLongClick = onLongClick)
     val hasLongClick = pressHoldZoom.onLongClick != null
     val currentFallbackLongClick by rememberUpdatedState(pressHoldZoom.onLongClick)
@@ -372,16 +373,22 @@ private fun DualPageContainer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { currentOnTap(null, it) })
+                .pointerInput(hasLongClick, fastPair) {
+                    detectTapGestures(
+                        onLongPress = if (hasLongClick) ({ currentFallbackLongClick?.invoke(it) }) else null,
+                        onTap = {
+                            fastPair?.confirmClick()
+                            currentOnTap(null, it)
+                        },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val zoomMod = pressHoldZoom.releaseModifier.zoomable(
+            val zoomMod = pressHoldZoom.releaseModifier.readerZoomable(
                 state = zoomableState,
                 onClick = onTap.partially1(zoomableState),
-                onLongClick = null,
-                onDoubleClick = null,
+                onLongClick = pressHoldZoom.onLongClick,
+                taps = taps,
             )
             if (solo) {
                 val page = leftPage ?: rightPage!!
@@ -490,7 +497,7 @@ private fun PageContainer(
     slideshowAutoScroll: SlideshowAutoScrollState?,
     onSelectPage: (Page) -> Unit,
     onMenuRegionClick: () -> Unit,
-    onDoubleClick: DoubleClickToZoomListener,
+    taps: ReaderTaps,
     scope: CoroutineScope,
 ) {
     @Suppress("NAME_SHADOWING")
@@ -533,7 +540,7 @@ private fun PageContainer(
                 val distance = size.width
                 val bounds = size.toRect()
                 when (navigator().getAction(Offset(x / w, y / h))) {
-                    NavigationRegion.MENU -> onMenuRegionClick()
+                    NavigationRegion.MENU -> if (taps.listener == null) onMenuRegionClick()
                     NavigationRegion.NEXT -> {
                         val canPan = if (isRtl) panRight(distance, bounds) else panLeft(distance, bounds)
                         if (!canPan) {
@@ -561,6 +568,7 @@ private fun PageContainer(
         }
     }
     val currentOnTap by rememberUpdatedState(onTap)
+    val fastPair = taps.pair
     val pressHoldZoom = rememberPressHoldZoom(zoomableState, onFallbackLongClick = onLongClick)
     val hasLongClick = pressHoldZoom.onLongClick != null
     val currentFallbackLongClick by rememberUpdatedState(pressHoldZoom.onLongClick)
@@ -571,14 +579,20 @@ private fun PageContainer(
                 pageLoader = pageLoader,
                 contentScale = ContentScale.Inside,
                 viewportSize = layoutSize,
-                modifier = Modifier.pointerInput(Unit) {
-                    detectTapGestures(onTap = { currentOnTap(null, it) })
+                modifier = Modifier.pointerInput(hasLongClick, fastPair) {
+                    detectTapGestures(
+                        onLongPress = if (hasLongClick) ({ currentFallbackLongClick?.invoke(it) }) else null,
+                        onTap = {
+                            fastPair?.confirmClick()
+                            currentOnTap(null, it)
+                        },
+                    )
                 },
-                contentModifier = pressHoldZoom.releaseModifier.zoomable(
+                contentModifier = pressHoldZoom.releaseModifier.readerZoomable(
                     state = zoomableState,
                     onClick = onTap.partially1(zoomableState),
-                    onLongClick = null,
-                    onDoubleClick = null,
+                    onLongClick = pressHoldZoom.onLongClick,
+                    taps = taps,
                 ),
             )
         }

@@ -1,11 +1,6 @@
 package com.hippo.ehviewer.ui.main
 
-import android.app.Activity
-import android.provider.MediaStore
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,7 +31,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import com.ehviewer.core.i18n.R
-import com.ehviewer.core.files.resolveMediaStorePathToContentUri
 import com.ehviewer.core.util.logcat
 import com.ehviewer.core.util.withIOContext
 import com.hippo.ehviewer.R as AppR
@@ -47,19 +41,23 @@ import com.hippo.ehviewer.image.hdr.isHdrExportFileName
 import com.hippo.ehviewer.image.hdr.visibleForSources
 import com.hippo.ehviewer.library.BrowseFolderId
 import com.hippo.ehviewer.library.BrowseManualHidePersist
-import com.hippo.ehviewer.library.FileRemovalAction
-import com.hippo.ehviewer.library.BrowseSession
 import com.hippo.ehviewer.library.ExplorerWindows
-import com.hippo.ehviewer.library.isInsideTrashPath
+import com.hippo.ehviewer.library.FileRemovalAction
 import com.hippo.ehviewer.library.canOpenAsText
 import com.hippo.ehviewer.shortcuts.FolderHomeShortcut
 import com.hippo.ehviewer.shortcuts.FolderShortcutTarget
 import com.hippo.ehviewer.ui.LocalSnackBarHostState
 import com.hippo.ehviewer.ui.OpenFileExternally
+import com.hippo.ehviewer.ui.music.LocalMusicPlayer
 import com.hippo.ehviewer.ui.music.PlaylistMenuItems
 import com.hippo.ehviewer.ui.music.PlaylistSource
+import com.hippo.ehviewer.ui.music.loadPlaylist
+import com.hippo.ehviewer.ui.player.InternalVideoSource
+import com.hippo.ehviewer.ui.player.discPlaylist
+import com.hippo.ehviewer.ui.player.discTrack
 import com.hippo.ehviewer.ui.screen.LocalExplorerPanel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 enum class BrowseOverflowKind {
@@ -105,6 +103,7 @@ data class BrowseOverflowActions(
     val playlistSource: PlaylistSource? = null,
     val musicOnly: Boolean = false,
     val onPlay: (() -> Unit)? = null,
+    val onPlayDisc: (() -> Unit)? = null,
     val onExternalPlayer: (() -> Unit)? = null,
     val onCopyUrl: (() -> Unit)? = null,
     val onOpenInBrowser: (() -> Unit)? = null,
@@ -176,17 +175,6 @@ fun BrowseItemOverflowButton(
     val useTrashBin by Settings.useTrashBin.collectAsState()
     val enableFileDeletion by Settings.enableFileDeletion.collectAsState()
     val removalSource = actions.removalSource ?: actions.uploadSource
-    val deviceMediaPath = removalSource?.takeIf {
-        !actions.selectFolder && it.kind == ExplorerWindows.Kind.Local &&
-            it.path.startsWith("mediastore:") && !isInsideTrashPath(it.path)
-    }?.path
-    val deviceTrashLauncher = if (deviceMediaPath != null) {
-        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                BrowseSession.notifyLocalMutation(listOf(deviceMediaPath.substringBeforeLast('/')))
-            }
-        }
-    } else null
     val galleryRemoval = actions.kind == BrowseOverflowKind.Gallery
     val removalAction = if (useTrashBin) FileRemovalAction.Trash else FileRemovalAction.Delete
     val confirmDelete = rememberNetworkDeleteConfirmation(removalAction)
@@ -353,11 +341,60 @@ fun BrowseItemOverflowButton(
                     },
                 )
             }
+            val iso = actions.uploadSource?.takeIf { !actions.selectFolder && it.path.endsWith(".iso", true) }
+            if (iso != null) {
+                val player = LocalMusicPlayer.current
+                val source = when (iso.kind) {
+                    ExplorerWindows.Kind.Local -> InternalVideoSource.Local(iso.path)
+                    ExplorerWindows.Kind.Smb -> InternalVideoSource.Smb(iso.sourceId, iso.path)
+                    ExplorerWindows.Kind.WebDav -> InternalVideoSource.WebDav(iso.sourceId, iso.path)
+                }
+                fun playIso(dsd: Boolean) {
+                    expanded = false
+                    if (!dsd && actions.onPlayDisc != null) {
+                        actions.onPlayDisc.invoke()
+                        return
+                    }
+                    scope.launch {
+                        try {
+                            if (dsd) {
+                                val album = withIOContext { source.discTrack().loadPlaylist(emptyList()) }
+                                player.playFromBrowser(album.tracks, 0, resumeAlbum = true)
+                            } else {
+                                OpenFileExternally.launchInternalVideo(context, source, emptyList(), source.displayName, source.mimeType)
+                                OpenFileExternally.scheduleRecordVideoPlaybackHistory(source)
+                            }
+                        } catch (_: Exception) {
+                            ensureActive()
+                            Toast.makeText(context, AppR.string.video_disc_error, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                DropdownMenuItem(text = { Text(stringResource(AppR.string.iso_play_dsd)) }, onClick = { playIso(true) })
+                DropdownMenuItem(text = { Text(stringResource(AppR.string.iso_play_dvd)) }, onClick = { playIso(false) })
+                if (actions.kind != BrowseOverflowKind.Video) {
+                    fun externalIso(copyUrl: Boolean) {
+                        expanded = false
+                        scope.launch {
+                            try {
+                                OpenFileExternally.externalDisc(context, source, requireNotNull(source.discPlaylist()), copyUrl)
+                            } catch (_: Exception) {
+                                ensureActive()
+                                Toast.makeText(context, AppR.string.video_disc_error, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    DropdownMenuItem(text = { Text(stringResource(R.string.browse_external_player)) }, onClick = { externalIso(false) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.browse_copy_url)) }, onClick = { externalIso(true) })
+                }
+            }
             if (actions.onAddAlbum != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.browse_play)) },
-                    onClick = { run(actions.onPlay) },
-                )
+                if (iso == null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browse_play)) },
+                        onClick = { run(actions.onPlay) },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(AppR.string.music_add_album)) },
                     onClick = { run(actions.onAddAlbum) },
@@ -407,10 +444,12 @@ fun BrowseItemOverflowButton(
                     HorizontalDivider()
                 }
                 BrowseOverflowKind.Video -> {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browse_play)) },
-                        onClick = { run(actions.onPlay) },
-                    )
+                    if (iso == null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.browse_play)) },
+                            onClick = { run(actions.onPlay) },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.browse_external_player)) },
                         onClick = { run(actions.onExternalPlayer) },
@@ -518,29 +557,7 @@ fun BrowseItemOverflowButton(
                     onClick = { beginUpload(saveQuick = false) },
                 )
             }
-            if (enableFileDeletion && useTrashBin && deviceMediaPath != null && deviceTrashLauncher != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_trash)) },
-                    onClick = {
-                        expanded = false
-                        scope.launch {
-                            try {
-                                val intent = withIOContext {
-                                    val uri = resolveMediaStorePathToContentUri(deviceMediaPath)
-                                        ?: throw IllegalArgumentException("Media item is unavailable")
-                                    MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
-                                }
-                                deviceTrashLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                logcat("FileDelete", e)
-                                snackbar.showSnackbar(context.getString(R.string.permanent_delete_unsupported))
-                            }
-                        }
-                    },
-                )
-            } else if (enableFileDeletion && removalSource?.let {
+            if (enableFileDeletion && removalSource?.let {
                     com.hippo.ehviewer.library.canRemoveItem(it, removalAction)
                 } == true
             ) {

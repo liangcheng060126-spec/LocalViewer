@@ -26,16 +26,21 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.ImageButton
+import android.widget.ListView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withStarted
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
@@ -73,44 +78,69 @@ import com.hippo.ehviewer.ui.music.UsbDirectProcessor
 import com.hippo.ehviewer.ui.music.usbAudioDevice
 import com.hippo.ehviewer.ui.player.CurrentNetworkVideoPlay
 import com.hippo.ehviewer.ui.player.DeinterlaceMode
+import com.hippo.ehviewer.ui.player.DiscOpener
+import com.hippo.ehviewer.ui.player.DiscPlaylist
 import com.hippo.ehviewer.ui.player.FieldOrder
 import com.hippo.ehviewer.ui.player.InternalVideoPlaylistRegistry
 import com.hippo.ehviewer.ui.player.InternalVideoSource
 import com.hippo.ehviewer.ui.player.Media3AudioBoostProcessor
 import com.hippo.ehviewer.ui.player.Media3AudioRenderersFactory
 import com.hippo.ehviewer.ui.player.Media3SubtitleParserFactory
+import com.hippo.ehviewer.ui.player.NetworkPlaybackRetry
 import com.hippo.ehviewer.ui.player.PreparedInternalVideo
 import com.hippo.ehviewer.ui.player.SeekPlayerView
 import com.hippo.ehviewer.ui.player.SiblingTrackChoice
 import com.hippo.ehviewer.ui.player.StreamDocDataSource
+import com.hippo.ehviewer.ui.player.VideoChapter
+import com.hippo.ehviewer.ui.player.VideoHistoryRows
 import com.hippo.ehviewer.ui.player.VideoLevelAdjustment
 import com.hippo.ehviewer.ui.player.VideoLevelControl
 import com.hippo.ehviewer.ui.player.VideoLoopMode
+import com.hippo.ehviewer.ui.player.VideoScrubTimeBar
+import com.hippo.ehviewer.ui.player.adjacentChapter
 import com.hippo.ehviewer.ui.player.applyVideoSubtitleDefault
 import com.hippo.ehviewer.ui.player.audioBoostFolder
+import com.hippo.ehviewer.ui.player.discPlaylist
+import com.hippo.ehviewer.ui.player.forTitle
 import com.hippo.ehviewer.ui.player.isHiddenForFrameGrab
+import com.hippo.ehviewer.ui.player.joinedSource
+import com.hippo.ehviewer.ui.player.mergeTitle
 import com.hippo.ehviewer.ui.player.progressGid
+import com.hippo.ehviewer.ui.player.progressKey
 import com.hippo.ehviewer.ui.player.restoreSiblingTrack
 import com.hippo.ehviewer.ui.player.restoreVideoTrack
 import com.hippo.ehviewer.ui.player.saveVideoFrame
+import com.hippo.ehviewer.ui.player.shouldResumeVideo
 import com.hippo.ehviewer.ui.player.shouldShowFilenameToast
 import com.hippo.ehviewer.ui.player.siblingTrackChoice
 import com.hippo.ehviewer.ui.player.supportsHdrToneMapping
 import com.hippo.ehviewer.ui.player.updateVideoSubtitleHistory
+import com.hippo.ehviewer.ui.player.videoChapters
+import com.hippo.ehviewer.ui.player.videoDurationMinutes
 import com.hippo.ehviewer.ui.player.videoExtractorsFactory
+import com.hippo.ehviewer.ui.player.videoHistoryRows
+import com.hippo.ehviewer.ui.player.videoResumeOptions
 import com.hippo.ehviewer.ui.player.videoTrackKey
+import com.hippo.ehviewer.ui.player.visibleTo
 import com.hippo.ehviewer.ui.reader.KeepScreenOnMode
 import com.hippo.ehviewer.ui.reader.displayLabel
 import com.hippo.ehviewer.util.setReaderColorMode
 import com.hippo.ehviewer.util.supportsWideColorGamut
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen in-app Media3 player.
@@ -119,6 +149,12 @@ import kotlinx.coroutines.sync.withLock
  */
 @UnstableApi
 class VideoPlayerActivity : AppCompatActivity() {
+    // Stop reads as soon as exit begins. Progress and preference writes have their own lifetime.
+    private val playbackReads by lazy {
+        val context = lifecycleScope.coroutineContext
+        CoroutineScope(context + SupervisorJob(context.job))
+    }
+
     private val playbackThread = lazy {
         HandlerThread("LocalViewer:Playback", Process.THREAD_PRIORITY_AUDIO).apply { start() }
     }
@@ -128,6 +164,13 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var renderedVideo = false
     private var playerUsesNetworkSource: Boolean? = null
     private var softwareAvchdUri: Uri? = null
+
+    private enum class DisplayColor { AUTO, WCG, HDR, SDR }
+
+    private var displayColor = DisplayColor.entries.getOrNull(Settings.media3DisplayColor.value) ?: DisplayColor.AUTO
+    private val forceSdr get() = displayColor == DisplayColor.SDR
+
+    private var fileColor: DisplayColor? = null
     private var playerHdrMode = Settings.MEDIA3_HDR
     private var requestedHdrMode = Settings.MEDIA3_HDR
     private var trackSupportsHdrToneMapping: Boolean? = null
@@ -149,9 +192,12 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var playlistSessionId: String? = null
     private var playlistIndex: Int = 0
     private var loopMode = VideoLoopMode.NEXT
+    private var historyRows: VideoHistoryRows? = null
+    private var historyRequest: Job? = null
     private var playlistDiscovery: Job? = null
     private var playerToastJob: Job? = null
     private var changingItem = false
+    private var rotateMode = 0
     private var rotateWithVideo = true
     private var manualScreenRotation = false
     private var lastVideoSize: VideoSize = VideoSize.UNKNOWN
@@ -160,6 +206,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     /** Gallery id of the file currently loaded. Same row as reader progress. */
     private var progressGid = 0L
+    private var discProgressKey: String? = null
 
     /** Non-zero until stored progress and track choices have been applied. */
     private var pendingResumeGid = 0L
@@ -199,9 +246,33 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private var externalOpen = false
+    private var historyJob: Job? = null
+
+    private fun preloadHistory() {
+        if (externalOpen || historyJob != null) return
+        historyJob = playbackReads.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    videoHistoryRows().collect { historyRows = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("VideoPlayer", "Unable to preload video history", e)
+                } finally {
+                    historyRows = null
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        (application as com.hippo.ehviewer.EhApplication).musicPlayer.videoChanged(this, true)
+        val music = (application as com.hippo.ehviewer.EhApplication).musicPlayer
+        music.videoChanged(this, true)
+        lifecycleScope.launch {
+            snapshotFlow { music.keepMusicControlsDuringVideo }.collect { updateScreenOffService(player) }
+        }
         subtitleHistory = Settings.media3SubtitleHistory.value
         requestedHdrMode = Settings.media3HdrToneMapping.value
         loopMode = VideoLoopMode.entries.getOrNull(Settings.media3VideoLoopMode.value) ?: VideoLoopMode.NEXT
@@ -213,7 +284,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
-        applyVideoColorMode(Settings.MEDIA3_HDR)
+        applyDisplayColor(displayColor)
         setContentView(R.layout.activity_video_player)
 
         val view = findViewById<SeekPlayerView>(R.id.player_view)
@@ -243,8 +314,59 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView?.hideController()
     }
 
-    /** @return false when the intent has no playable URI. */
+    private var opening: Job? = null
+
     private fun applyPlayIntent(intent: Intent, replacePlaylist: Boolean): Boolean {
+        externalOpen = intent.action == Intent.ACTION_VIEW
+        playerView?.showLibraryControls = !externalOpen
+        if (externalOpen) {
+            historyRequest?.cancel()
+            historyJob?.cancel()
+            historyJob = null
+            historyRows = null
+        }
+        opening?.cancel()
+        if (intent.data != null || intent.hasExtra(EXTRA_STREAM_TOKEN)) return playIntent(intent, replacePlaylist)
+        val id = intent.getStringExtra(EXTRA_PLAYLIST_SESSION) ?: return false
+        val index = intent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0)
+        val source = InternalVideoPlaylistRegistry.get(id)?.items?.getOrNull(index) ?: return false
+        changingItem = true
+        updatePlaylistButtons()
+        opening = playbackReads.launch {
+            var prepared: PreparedInternalVideo? = null
+            try {
+                val item = OpenFileExternally.prepareInternalVideo(source, intent.getStringExtra(EXTRA_TITLE) ?: source.displayName, intent.type ?: source.mimeType)
+                prepared = item
+                lifecycle.withStarted {
+                    intent.setDataAndType(item.uri, item.mimeType)
+                    intent.putExtra(EXTRA_STREAM_TOKEN, item.token)
+                    intent.putExtra(EXTRA_SUBTITLE_TOKENS, item.subtitleTokens.toTypedArray())
+                    item.clip?.let { intent.putExtra(EXTRA_DISC_CLIP, longArrayOf(it.first, it.last + 1)) }
+                    if (!playIntent(intent, replacePlaylist)) finish()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("VideoPlayer", "Unable to prepare video", e)
+                showPlayerToast(getString(I18nR.string.history_unavailable))
+                if (player == null) finish()
+            } finally {
+                if (playlistSessionId != id) {
+                    InternalVideoPlaylistRegistry.remove(id)
+                    prepared?.let {
+                        StreamDocumentRegistry.remove(it.token)
+                        it.subtitleTokens.forEach(StreamDocumentRegistry::remove)
+                    }
+                }
+                changingItem = false
+                updatePlaylistButtons()
+            }
+        }
+        return true
+    }
+
+    /** @return false when the intent has no playable URI. */
+    private fun playIntent(intent: Intent, replacePlaylist: Boolean): Boolean {
         val token = intent.getStringExtra(EXTRA_STREAM_TOKEN)
         val title = intent.getStringExtra(EXTRA_TITLE)
         val mimeType = intent.type
@@ -276,7 +398,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                 subtitleTokens = nextSubtitleTokens,
                 holdForResume = nextSource != null,
                 inheritTracks = nextSource != null && nextSource != previousSource && previousSource in nextItems,
-                boostFolder = nextSource?.audioBoostFolder(),
+                source = nextSource,
+                clip = intent.getLongArrayExtra(EXTRA_DISC_CLIP)?.takeIf { it.size == 2 }?.let { it[0] until it[1] },
             )
         } catch (e: Throwable) {
             Log.e("VideoPlayer", "Unable to open the media item", e)
@@ -303,7 +426,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         playlistDiscovery?.cancel()
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId) ?: return
         if (!session.discoverSiblings || current == null) return
-        playlistDiscovery = lifecycleScope.launch {
+        playlistDiscovery = playbackReads.launch {
             val siblings = try {
                 OpenFileExternally.loadInternalVideoSiblings(current)
             } catch (e: CancellationException) {
@@ -318,6 +441,112 @@ class VideoPlayerActivity : AppCompatActivity() {
             updatePlaylistButtons()
             player?.takeIf { it.playWhenReady && it.playbackState == Player.STATE_ENDED }?.let(::onVideoEnded)
         }
+    }
+
+    private enum class PlaybackMode(val label: Int) {
+        AUTO(R.string.video_field_order_auto),
+        VIDEO_ONLY(R.string.video_video_only),
+        AUDIO_ONLY(R.string.video_audio_only),
+        SCREEN_OFF(R.string.video_screen_off),
+    }
+
+    private var playbackMode = PlaybackMode.entries.getOrNull(Settings.media3PlaybackMode.value) ?: PlaybackMode.AUTO
+    private var playingWithScreenOff = false
+    private var audioOff = false
+    private var mediaControlSource: InternalVideoSource? = null
+    private var mediaControl = VideoMediaControl.entries.firstOrNull { it.pref == Settings.media3MediaControl.value } ?: VideoMediaControl.OFF
+    private var screenOffBound = false
+    private var playbackService: ScreenOffPlaybackService? = null
+    private val screenOffConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+            playbackService = (service as ScreenOffPlaybackService.Connection).service
+            updateScreenOffService(player)
+        }
+
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+            playbackService = null
+        }
+    }
+
+    private var playbackStarted = false
+    private var privacySource: InternalVideoSource? = null
+    private var privacyCheck: Job? = null
+    private var controlsAllowed = false
+
+    private fun updateScreenOffService(exo: ExoPlayer?) {
+        val music = (application as com.hippo.ehviewer.EhApplication).musicPlayer
+        val requested = playbackStarted && !changingItem && exo != null && !isFinishing &&
+            mediaControl != VideoMediaControl.OFF && !music.keepMusicControlsDuringVideo &&
+            (playingWithScreenOff || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || isInPictureInPictureMode)
+        val source = mediaControlSource ?: exo?.currentMediaItem?.localConfiguration?.uri?.takeIf { it.scheme == "file" }
+            ?.path?.let { InternalVideoSource.Local(it) }
+        // Withhold the session itself while checking, including during sibling changes.
+        val check = source.takeIf { requested && mediaControl.privacy }
+        if (privacySource != check) {
+            privacyCheck?.cancel()
+            privacySource = check
+            controlsAllowed = false
+            if (check != null) {
+                privacyCheck = playbackReads.launch {
+                    controlsAllowed = try {
+                        withIOContext { !check.isHiddenForFrameGrab() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                    updateScreenOffService(player)
+                }
+            }
+        }
+        val controls = requested && (!mediaControl.privacy || controlsAllowed)
+        val keepAlive = playbackMode == PlaybackMode.SCREEN_OFF && !audioOff && exo?.playWhenReady == true &&
+            exo.playbackState != Player.STATE_ENDED && exo.playbackState != Player.STATE_IDLE
+        if (exo == null || isFinishing || (!controls && !keepAlive)) {
+            if (screenOffBound) {
+                playbackService?.clear()
+                playbackService = null
+                unbindService(screenOffConnection)
+                screenOffBound = false
+            }
+            return
+        }
+        if (!screenOffBound) {
+            screenOffBound = bindService(Intent(this, ScreenOffPlaybackService::class.java), screenOffConnection, Context.BIND_AUTO_CREATE)
+        }
+        val service = playbackService ?: return
+        val items = InternalVideoPlaylistRegistry.get(playlistSessionId)?.items.orEmpty()
+        service.update(
+            exo,
+            if (controls) mediaControl else VideoMediaControl.OFF,
+            source,
+            !changingItem && (chapters.isNotEmpty() || adjacentPlaylistIndex(items, -1) != null),
+            !changingItem && (chapters.isNotEmpty() || adjacentPlaylistIndex(items, 1) != null),
+            ::moveChapterOrFile,
+        )
+    }
+
+    private fun applyPlaybackMode(exo: ExoPlayer, network: Boolean) {
+        val audioOnly = playbackMode == PlaybackMode.AUDIO_ONLY || playingWithScreenOff
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, audioOff || playbackMode == PlaybackMode.VIDEO_ONLY)
+            .build()
+        exo.setWakeMode(
+            when {
+                playbackMode != PlaybackMode.SCREEN_OFF -> C.WAKE_MODE_NONE
+                network -> C.WAKE_MODE_NETWORK
+                else -> C.WAKE_MODE_LOCAL
+            },
+        )
+    }
+
+    private fun selectPlaybackMode(mode: PlaybackMode) {
+        audioOff = false
+        playbackMode = mode
+        Settings.media3PlaybackMode.value = mode.ordinal
+        player?.let { applyPlaybackMode(it, playerUsesNetworkSource == true) }
+        updateScreenOffService(player)
     }
 
     private var screenMode = KeepScreenOnMode.fromPreference(Settings.media3KeepScreenOnMode.value)
@@ -348,26 +577,45 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val returningFromScreenOff = playingWithScreenOff
+        if (returningFromScreenOff) {
+            playingWithScreenOff = false
+            player?.let { applyPlaybackMode(it, playerUsesNetworkSource == true) }
+        }
         resetScreenTimer()
         customMediaVolume?.let { fraction ->
             setPlayerMediaVolume((fraction * audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt())
             updateVolumeButton()
         }
         // Resume seeks once duration is known. Starting here would play from 0 first.
-        if (!screenTimerExpired && pendingResumeGid == 0L) player?.playWhenReady = true
+        if (!returningFromScreenOff && !screenTimerExpired && pendingResumeGid == 0L) player?.playWhenReady = true
+        updateScreenOffService(player)
+    }
+
+    override fun finish() {
+        playbackReads.cancel()
+        super.finish()
     }
 
     override fun onStop() {
+        if (isFinishing) playbackReads.cancel()
         playerView?.cancelSurfaceDrag()
-        playerView?.removeCallbacks(progressSaveRunnable)
+        playingWithScreenOff = !isFinishing && !audioOff && playbackMode == PlaybackMode.SCREEN_OFF &&
+            !getSystemService(android.os.PowerManager::class.java).isInteractive && player?.playWhenReady == true
+        if (playingWithScreenOff) {
+            player?.let { applyPlaybackMode(it, playerUsesNetworkSource == true) }
+        } else {
+            playerView?.removeCallbacks(progressSaveRunnable)
+        }
         savePlaybackProgress()
         // PiP stays started. Pausing here would freeze the small window.
-        if (!isInPictureInPictureMode) {
+        if (!isInPictureInPictureMode && !playingWithScreenOff) {
             screenTimer?.cancel()
             PlaybackFocus.cancel(player)
             player?.playWhenReady = false
         }
-        if (!isInPictureInPictureMode || isFinishing) restoreSystemMediaVolume()
+        if ((!isInPictureInPictureMode && !playingWithScreenOff) || isFinishing) restoreSystemMediaVolume()
+        if (!playingWithScreenOff && !isInPictureInPictureMode) updateScreenOffService(null)
         super.onStop()
     }
 
@@ -394,8 +642,9 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        playlistDiscovery?.cancel()
+        playbackReads.cancel()
         unregisterPipControl()
+        updateScreenOffService(null)
         restoreSystemMediaVolume()
         releasePlayer()
         if (playbackThread.isInitialized()) {
@@ -414,8 +663,12 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun bindControls() {
-        findViewById<ImageButton>(R.id.video_previous).setOnClickListener { moveInPlaylist(-1) }
-        findViewById<ImageButton>(R.id.video_next).setOnClickListener { moveInPlaylist(1) }
+        findViewById<VideoScrubTimeBar>(androidx.media3.ui.R.id.exo_progress).apply {
+            onChapterTap = { player?.seekTo(it) }
+            onChapterChange = ::updatePlaylistButtons
+        }
+        findViewById<ImageButton>(R.id.video_previous).setOnClickListener { moveChapterOrFile(-1) }
+        findViewById<ImageButton>(R.id.video_next).setOnClickListener { moveChapterOrFile(1) }
         for (id in listOf(R.id.video_frame_grab, R.id.video_portrait_frame_grab)) {
             findViewById<ImageButton>(id).apply {
                 tooltipText = contentDescription
@@ -463,14 +716,23 @@ class VideoPlayerActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.video_more).setOnClickListener(::showMoreControls)
         playerAudioMode = Settings.media3AudioDownmixing.value
         updatePlaybackOptionButtons()
+        rotateMode = Settings.media3RotateMode.value
         rotateWithVideo = Settings.videoRotateWithVideo.value
         playerView?.playlistSwipeMinutes = Settings.videoScrollToNext.value
         playerView?.swapLevelGestures = Settings.media3SwapLevelGestures.value
         playerView?.onPlaylistScroll = { delta -> moveInPlaylist(delta) }
         playerView?.onTwoFingerTap = ::togglePlayback
         playerView?.onVideoPinch = ::setVideoFit
-        playerView?.onTwoFingerSwipe = { up -> if (up) rotateScreen() else enterPip() }
+        playerView?.onTwoFingerSwipe = { up -> if (up) handleRotation(fromButton = false) else enterPip() }
         playerView?.onTrackSelectionChanged = { type, subtitleLanguage ->
+            if (type == C.TRACK_TYPE_AUDIO) {
+                audioOff = player?.trackSelectionParameters?.disabledTrackTypes?.contains(type) == true
+                if ((audioOff && playbackMode == PlaybackMode.AUDIO_ONLY) || (!audioOff && playbackMode == PlaybackMode.VIDEO_ONLY)) {
+                    selectPlaybackMode(if (audioOff) PlaybackMode.VIDEO_ONLY else PlaybackMode.AUTO)
+                } else {
+                    updateScreenOffService(player)
+                }
+            }
             if (pendingTrackDefaults) manualTrackChoicesBeforeRestore += type
             if (type == C.TRACK_TYPE_TEXT) subtitleChoiceFromHistory = false
             if (subtitleLanguage != null) {
@@ -486,16 +748,15 @@ class VideoPlayerActivity : AppCompatActivity() {
             }
             savePlaybackProgress()
         }
+        findViewById<ImageButton>(R.id.video_history).apply {
+            tooltipText = contentDescription
+            setOnClickListener(::showVideoHistory)
+        }
         findViewById<ImageButton>(R.id.video_playlist).apply {
             tooltipText = contentDescription
             setOnClickListener(::showPlaylist)
         }
-        findViewById<ImageButton>(R.id.video_loop).apply {
-            tooltipText = contentDescription
-            setOnClickListener(::showLoopMenu)
-        }
-        refreshLoopButton()
-        findViewById<ImageButton>(R.id.video_rotate).setOnClickListener { toggleRotateWithVideo() }
+        findViewById<ImageButton>(R.id.video_rotate).setOnClickListener { handleRotation(fromButton = true) }
         refreshRotateButton()
         findViewById<ImageButton>(R.id.video_fit).setOnClickListener { toggleVideoFit() }
         applyVideoFit(Settings.media3PlayerCrop.value)
@@ -555,6 +816,49 @@ class VideoPlayerActivity : AppCompatActivity() {
         actions += getString(I18nR.string.settings_media3_audio_downmixing) to { showDownmixingMenu(anchor) }
         actions += getString(R.string.video_deinterlace, getString(deinterlace.label)) to { showDeinterlaceMenu(anchor) }
         actions += getString(R.string.video_field_order, getString(fieldOrder.label)) to { showFieldOrderMenu(anchor) }
+        menuChoice(
+            R.string.video_playback_mode,
+            PlaybackMode.entries.map { getString(it.label) },
+            IntArray(PlaybackMode.entries.size) { it },
+            playbackMode.ordinal,
+        ) { selectPlaybackMode(PlaybackMode.entries[it]) }
+        menuChoice(
+            R.string.video_display_color,
+            listOf(getString(R.string.video_field_order_auto), "WCG", "HDR", getString(R.string.video_forced_sdr)),
+            IntArray(DisplayColor.entries.size) { it },
+            displayColor.ordinal,
+        ) {
+            val wasForced = forceSdr
+            displayColor = DisplayColor.entries[it]
+            Settings.media3DisplayColor.value = it
+            if (wasForced != forceSdr) {
+                refreshHdrButton()
+                val target = effectiveVideoColorMode(requestedHdrMode)
+                if (target != playerHdrMode) restartCurrentMediaItem(target)
+            }
+            applyVideoColorMode(playerHdrMode)
+        }
+        menuChoice(
+            R.string.video_media_control,
+            VideoMediaControl.entries.map { getString(it.label) },
+            IntArray(VideoMediaControl.entries.size) { it },
+            mediaControl.ordinal,
+        ) {
+            mediaControl = VideoMediaControl.entries[it]
+            Settings.media3MediaControl.value = mediaControl.pref
+            updateScreenOffService(player)
+        }
+        actions += "${getString(R.string.video_loop)} · ${loopModeLabel(loopMode)}" to { showLoopMenu(anchor) }
+        menuChoice(
+            R.string.video_rotate_mode,
+            listOf(getString(R.string.video_rotate_fit), getString(R.string.video_rotate_screen)),
+            intArrayOf(0, 1),
+            rotateMode,
+        ) {
+            rotateMode = it
+            Settings.media3RotateMode.value = it
+            refreshRotateButton()
+        }
         actions += "${getString(I18nR.string.pref_keep_screen_on)} · ${screenMode.displayLabel(resources)}" to { showKeepScreenOnMenu(anchor) }
         choice(
             R.string.video_frame_grab_setting,
@@ -562,10 +866,22 @@ class VideoPlayerActivity : AppCompatActivity() {
             R.array.media3_frame_grab_values,
             Settings.media3FrameGrab.value,
         ) { Settings.media3FrameGrab.value = it }
-        choice(
+        menuChoice(
+            R.string.video_frame_capture_mode,
+            listOf(
+                getString(R.string.video_field_order_auto),
+                getString(R.string.video_frame_extract),
+                getString(R.string.video_surface_buffer),
+                getString(R.string.video_screen_capture),
+            ),
+            intArrayOf(Settings.FRAME_CAPTURE_AUTO, Settings.FRAME_CAPTURE_GRAB, Settings.FRAME_CAPTURE_SURFACE, Settings.FRAME_CAPTURE_SCREEN),
+            Settings.media3FrameCaptureMode.value,
+        ) { Settings.media3FrameCaptureMode.value = it }
+        val resumeOptions = videoResumeOptions()
+        menuChoice(
             I18nR.string.settings_media3_playback_resume,
-            R.array.media3_playback_resume_entries,
-            R.array.media3_playback_resume_values,
+            resumeOptions.values.toList(),
+            resumeOptions.keys.toIntArray(),
             Settings.media3PlaybackResume.value,
         ) { Settings.media3PlaybackResume.value = it }
         choice(
@@ -577,7 +893,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             Settings.videoScrollToNext.value = it
             playerView?.playlistSwipeMinutes = it
         }
-        val toastModes = intArrayOf(0, -1, 1, 2, 5, 10, 20, 30)
+        val toastModes = intArrayOf(0, -1) + videoDurationMinutes
         val toastLabels = toastModes.map { minutes ->
             when (minutes) {
                 0 -> getString(I18nR.string.pref_keep_screen_on_off)
@@ -595,7 +911,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         menuChoice(R.string.video_hold_fast_forward, speedLabels, speeds, Settings.media3HoldSpeedPercent.value) {
             Settings.media3HoldSpeedPercent.value = it
         }
-        toggle(R.string.video_fast_seek, Settings.media3FastSeeking.value) { Settings.media3FastSeeking.value = it }
+        menuChoice(
+            R.string.video_fast_seek,
+            listOf(getString(I18nR.string.pref_keep_screen_on_off), getString(I18nR.string.pref_keep_screen_on_on)),
+            intArrayOf(0, 1),
+            if (Settings.media3FastSeeking.value) 1 else 0,
+        ) { Settings.media3FastSeeking.value = it == 1 }
         toggle(R.string.video_swap_gestures, Settings.media3SwapLevelGestures.value) {
             Settings.media3SwapLevelGestures.value = it
             playerView?.swapLevelGestures = it
@@ -606,9 +927,20 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun resetPlayerSettings() {
         val audio = Settings.media3AudioDownmixing.defaultValue
-        val restart = audio != playerAudioMode || deinterlace != DeinterlaceMode.OFF || fieldOrder != FieldOrder.AUTO
+        displayColor = DisplayColor.AUTO
+        refreshHdrButton()
+        val target = effectiveVideoColorMode(requestedHdrMode)
+        val restart = target != playerHdrMode || audio != playerAudioMode || deinterlace != DeinterlaceMode.OFF || fieldOrder != FieldOrder.AUTO
         deinterlace = DeinterlaceMode.OFF
         fieldOrder = FieldOrder.AUTO
+        applyLoopMode(Settings.media3VideoLoopMode.defaultValue)
+        audioOff = false
+        mediaControl = VideoMediaControl.OFF
+        playbackMode = PlaybackMode.AUTO
+        player?.let { applyPlaybackMode(it, playerUsesNetworkSource == true) }
+        updateScreenOffService(player)
+        rotateMode = Settings.media3RotateMode.defaultValue
+        refreshRotateButton()
         screenMode = KeepScreenOnMode.fromPreference(Settings.media3KeepScreenOnMode.defaultValue)
         screenTimerExpired = false
         resetScreenTimer()
@@ -617,8 +949,14 @@ class VideoPlayerActivity : AppCompatActivity() {
         storePlayerSettings { prefs ->
             prefs.remove(Settings.media3AudioDownmixing)
             prefs.remove(Settings.media3AutoDeinterlace)
+            prefs.remove(Settings.media3VideoLoopMode)
+            prefs.remove(Settings.media3DisplayColor)
+            prefs.remove(Settings.media3MediaControl)
+            prefs.remove(Settings.media3PlaybackMode)
+            prefs.remove(Settings.media3RotateMode)
             prefs.remove(Settings.media3KeepScreenOnMode)
             prefs.remove(Settings.media3FrameGrab)
+            prefs.remove(Settings.media3FrameCaptureMode)
             prefs.remove(Settings.media3PlaybackResume)
             prefs.remove(Settings.videoScrollToNext)
             prefs.remove(Settings.media3FilenameToastMinutes)
@@ -626,7 +964,8 @@ class VideoPlayerActivity : AppCompatActivity() {
             prefs.remove(Settings.media3FastSeeking)
             prefs.remove(Settings.media3SwapLevelGestures)
         }
-        if (restart) restartCurrentMediaItem(playerHdrMode, audio)
+        if (restart) restartCurrentMediaItem(target, audio)
+        applyVideoColorMode(playerHdrMode)
     }
 
     private fun showKeepScreenOnMenu(anchor: View) {
@@ -796,11 +1135,10 @@ class VideoPlayerActivity : AppCompatActivity() {
             R.id.video_audio_output,
             R.id.video_playback_speed,
             R.id.video_hdr,
-        ).map { findViewById<ImageButton>(it) }.filter { it.isEnabled && it.visibility == View.VISIBLE }.toMutableList()
-        for (id in listOf(R.id.video_playlist, R.id.video_loop, R.id.video_fit)) {
-            val button = findViewById<ImageButton>(id)
-            if (button.isEnabled && button.visibility == View.GONE) buttons += button
-        }
+            R.id.video_history,
+            R.id.video_playlist,
+            R.id.video_fit,
+        ).map { findViewById<ImageButton>(it) }.filter { it.isEnabled && it.visibility == View.GONE }
         val labels = buttons.map { it.contentDescription.toString() }
         view.showControlMenu(anchor, labels, -1) { index ->
             val button = buttons[index]
@@ -811,8 +1149,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                 R.id.video_audio_output -> showPlayerSettingsMenu(anchor)
                 R.id.video_playback_speed -> view.showPlaybackSpeedMenu(anchor)
                 R.id.video_hdr -> showHdrMenu(anchor)
+                R.id.video_history -> showVideoHistory(anchor)
                 R.id.video_playlist -> showPlaylist(anchor)
-                R.id.video_loop -> showLoopMenu(anchor)
                 R.id.video_fit -> toggleVideoFit()
             }
         }
@@ -869,7 +1207,20 @@ class VideoPlayerActivity : AppCompatActivity() {
         val format = exo.videoFormat ?: return
         if (grabbingFrame || changingItem) return
         val hdr = ColorInfo.isTransferHdr(format.colorInfo) || format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
-        if (hdr && !StillExportTarget.JxlHlg.available) {
+        val mode = Settings.media3FrameCaptureMode.value
+        val capture = when {
+            mode != Settings.FRAME_CAPTURE_AUTO -> mode
+            hdr -> Settings.FRAME_CAPTURE_GRAB
+            minOf(format.width, format.height) in 1 until 600 -> Settings.FRAME_CAPTURE_SCREEN
+            else -> Settings.FRAME_CAPTURE_SURFACE
+        }
+        val screenCapture = capture == Settings.FRAME_CAPTURE_SCREEN
+        val surface = if (renderedVideo && (screenCapture || capture == Settings.FRAME_CAPTURE_SURFACE)) {
+            playerView?.videoSurfaceView as? SurfaceView
+        } else {
+            null
+        }
+        if (hdr && surface == null && !StillExportTarget.JxlHlg.available) {
             showPlayerToast(getString(R.string.video_frame_grab_hdr_unavailable))
             return
         }
@@ -884,7 +1235,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         updatePipParams()
         lifecycleScope.launch {
             try {
-                val surface = if (ffmpegVideo && renderedVideo && !hdr) playerView?.videoSurfaceView as? SurfaceView else null
                 val path = saveVideoFrame(
                     this@VideoPlayerActivity,
                     item,
@@ -892,7 +1242,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                     if (surface != null) exo.currentPosition else positionMs,
                     hdr,
                     videoFormat = format,
-                    softwareSurface = surface,
+                    videoSurface = surface,
+                    screenCapture = screenCapture,
                 ) { message ->
                     showPlayerToast(getString(message))
                 }
@@ -944,11 +1295,23 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun refreshHdrButton() {
         // The selected mode stays stable while the renderer probes the track or falls back.
         findViewById<ImageButton>(R.id.video_hdr).apply {
+            isEnabled = !forceSdr
+            if (forceSdr) {
+                isSelected = false
+                alpha = 0.35f
+                stateDescription = getString(R.string.video_forced_sdr)
+                return@apply
+            }
             isSelected = requestedHdrMode == Settings.MEDIA3_HDR
             alpha = if (isSelected) 1f else 0.6f
             val modes = resources.getIntArray(R.array.media3_hdr_tone_mapping_values)
             stateDescription = resources.getStringArray(R.array.media3_hdr_tone_mapping_entries).getOrNull(modes.indexOf(requestedHdrMode))
         }
+    }
+
+    private fun handleRotation(fromButton: Boolean) {
+        val rotateScreenOnTap = rotateMode == 1
+        if (fromButton == rotateScreenOnTap) rotateScreen() else toggleRotateWithVideo()
     }
 
     private fun toggleRotateWithVideo() {
@@ -965,8 +1328,11 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun refreshRotateButton() {
         findViewById<ImageButton>(R.id.video_rotate).apply {
-            isSelected = rotateWithVideo
-            alpha = if (rotateWithVideo) 1f else 0.4f
+            val screen = rotateMode == 1
+            contentDescription = getString(if (screen) R.string.video_rotate_screen else R.string.video_rotate_with_video)
+            tooltipText = contentDescription
+            isSelected = !screen && rotateWithVideo
+            alpha = if (screen || rotateWithVideo) 1f else 0.4f
         }
     }
 
@@ -1036,18 +1402,108 @@ class VideoPlayerActivity : AppCompatActivity() {
         exo.seekTo(target)
     }
 
+    private fun showVideoHistory(anchor: View) {
+        if (externalOpen) return
+        historyRequest?.cancel()
+        val current = currentSource()
+        historyRequest = playbackReads.launch {
+            val items = mutableListOf<InternalVideoSource>()
+            var append: ((List<String>, Int) -> Unit)? = null
+            fun publish(rows: List<InternalVideoSource>) {
+                if (changingItem || current != currentSource() || !anchor.isAttachedToWindow) return
+                if (rows.isEmpty()) {
+                    showPlayerToast(getString(I18nR.string.library_empty_videos))
+                    return
+                }
+                if (rows.size <= items.size) return
+                val extra = rows.drop(items.size)
+                items.addAll(extra)
+                val selected = items.indexOf(current)
+                append?.let {
+                    it(extra.map { source -> source.displayName }, selected)
+                    return
+                }
+                showVideoList(anchor, items, selected, onListReady = { list, adapter ->
+                    append = { labels, checked ->
+                        adapter.addAll(labels)
+                        if (checked >= 0) list.setItemChecked(checked, true)
+                    }
+                }) { index ->
+                    if (current != currentSource() || changingItem) return@showVideoList
+                    val source = items[index]
+                    if (source == current) return@showVideoList
+                    val sibling = InternalVideoPlaylistRegistry.get(playlistSessionId)?.items?.indexOf(source) ?: -1
+                    if (sibling >= 0) openPlaylistItem(sibling, showFilename = false) else openVideo(source, null, false)
+                }
+            }
+            try {
+                val prepared = historyRows
+                val rows = withIOContext {
+                    (prepared ?: videoHistoryRows().first()).visibleTo(current) { batch ->
+                        withContext(Dispatchers.Main.immediate) { publish(batch) }
+                    }
+                }
+                publish(rows)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("VideoPlayer", "Unable to load video history", e)
+            }
+        }
+    }
+
+    private var chapterJob: Job? = null
+    private var chapters = emptyList<VideoChapter>()
+
+    private fun loadChapters(source: InternalVideoSource?) {
+        val entry = streamToken?.let { StreamDocumentRegistry.get(it) }
+        val known = (entry?.openSource as? DiscOpener)?.title?.chapters
+        fun applyMarkers(markers: List<VideoChapter>) {
+            chapters = markers
+            findViewById<VideoScrubTimeBar>(androidx.media3.ui.R.id.exo_progress).chapters = markers
+            updatePlaylistButtons()
+        }
+        applyMarkers(known.orEmpty())
+        if (known != null || source == null) return
+        chapterJob = playbackReads.launch {
+            val markers = try {
+                withContext(Dispatchers.IO) { entry?.videoChapters?.markers() ?: source.videoChapters() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (markers.isNotEmpty()) applyMarkers(markers)
+        }
+    }
+
+    private fun moveChapterOrFile(delta: Int) {
+        val exo = player ?: return
+        val chapter = chapters.adjacentChapter(exo.currentPosition, delta)
+        if (chapter != null) exo.seekTo(chapter.startMs) else moveInPlaylist(delta)
+    }
+
     private fun showPlaylist(anchor: View) {
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId) ?: return
+        val current = playlistIndex
+        val labels = session.disc?.titles?.map { it.label }
+        showVideoList(anchor, session.items, current, labels = labels) { row ->
+            if (playlistSessionId != session.id || playlistIndex != current) return@showVideoList
+            openPlaylistItem(row, showFilename = false)
+        }
+    }
+
+    private fun showVideoList(anchor: View, items: List<InternalVideoSource>, selected: Int, labels: List<String>? = null, onListReady: ((ListView, ArrayAdapter<String>) -> Unit)? = null, open: (Int) -> Unit) {
         playerView?.showControlMenu(
             anchor,
-            session.items.map { it.displayName },
-            playlistIndex,
+            labels ?: items.map { it.displayName },
+            selected,
             widthDp = 360,
             spacedRows = true,
             wrapText = true,
-        ) { index ->
-            if (playlistSessionId == session.id) openPlaylistItem(index, showFilename = false)
-        }
+            onListReady = onListReady,
+            onSelection = open,
+        )
     }
 
     private fun loopModeLabel(mode: VideoLoopMode): String = getString(
@@ -1062,20 +1518,15 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun showLoopMenu(anchor: View) {
         playerView?.showControlMenu(anchor, VideoLoopMode.entries.map(::loopModeLabel), loopMode.ordinal) { index ->
-            loopMode = VideoLoopMode.entries[index]
-            player?.repeatMode = videoRepeatMode()
+            applyLoopMode(index)
             storePlayerSettings { it[Settings.media3VideoLoopMode] = index }
-            refreshLoopButton()
-            updatePlaylistButtons()
         }
     }
 
-    private fun refreshLoopButton() {
-        findViewById<ImageButton>(R.id.video_loop).apply {
-            isSelected = loopMode == VideoLoopMode.VIDEO || loopMode == VideoLoopMode.PLAYLIST
-            alpha = if (isSelected) 1f else 0.6f
-            stateDescription = loopModeLabel(loopMode)
-        }
+    private fun applyLoopMode(index: Int) {
+        loopMode = VideoLoopMode.entries[index]
+        player?.repeatMode = videoRepeatMode()
+        updatePlaylistButtons()
     }
 
     private fun videoRepeatMode() = if (loopMode == VideoLoopMode.VIDEO) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -1121,6 +1572,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         if (changingItem || target == playlistIndex) return
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId) ?: return
         val source = session.items.getOrNull(target) ?: return
+        openVideo(source, target, showFilename)
+    }
+
+    private fun openVideo(source: InternalVideoSource, target: Int?, showFilename: Boolean) {
         if (screenTimerExpired) {
             screenTimerExpired = false
             resetScreenTimer()
@@ -1129,10 +1584,14 @@ class VideoPlayerActivity : AppCompatActivity() {
         PlaybackFocus.cancel(player)
         updatePlaylistButtons()
         savePlaybackProgress()
-        lifecycleScope.launch {
+        opening = playbackReads.launch {
             try {
-                switchToPrepared(target, source, OpenFileExternally.prepareInternalVideo(source))
-                if (showFilename) showPlayerToast(source.displayName)
+                val session = InternalVideoPlaylistRegistry.get(playlistSessionId)
+                val existing = if (target != null) session?.disc else null
+                val disc = existing ?: source.discPlaylist()
+                val prepared = disc?.prepare(if (existing == null) 0 else requireNotNull(target)) ?: OpenFileExternally.prepareInternalVideo(source)
+                switchToPrepared(target, source, prepared, disc.takeIf { existing == null })
+                if (showFilename) showPlayerToast(prepared.displayName)
                 // Next/prev (and end-of-file auto-next) skips browse open — record here.
                 // Parent browse-dir pin is bumped inside putHistoryInfo.
                 OpenFileExternally.scheduleRecordVideoPlaybackHistory(source)
@@ -1140,6 +1599,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 throw e
             } catch (e: Throwable) {
                 Log.e("VideoPlayer", "Unable to open the media item", e)
+                if (target == null) showPlayerToast(getString(I18nR.string.history_unavailable))
             } finally {
                 changingItem = false
                 updatePlaylistButtons()
@@ -1147,7 +1607,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun switchToPrepared(index: Int, source: InternalVideoSource, prepared: PreparedInternalVideo) {
+    private fun switchToPrepared(index: Int?, source: InternalVideoSource, prepared: PreparedInternalVideo, disc: DiscPlaylist?) {
         val oldToken = streamToken
         val oldSubtitleTokens = subtitleTokens
         val playUri = if (prepared.network) {
@@ -1163,8 +1623,9 @@ class VideoPlayerActivity : AppCompatActivity() {
                 network = prepared.network,
                 subtitleTokens = prepared.subtitleTokens,
                 holdForResume = true,
-                inheritTracks = true,
-                boostFolder = source.audioBoostFolder(),
+                inheritTracks = index != null,
+                source = source,
+                clip = prepared.clip,
             )
         } catch (e: Throwable) {
             prepared.subtitleTokens.forEach(StreamDocumentRegistry::remove)
@@ -1173,7 +1634,16 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
         streamToken = prepared.token
         subtitleTokens = prepared.subtitleTokens
-        playlistIndex = index
+        if (index == null || disc != null) {
+            // History can leave the current playlist. Replace it only after playback preparation succeeded.
+            val created = if (disc == null) InternalVideoPlaylistRegistry.create(source, emptyList()) else InternalVideoPlaylistRegistry.createDisc(source, disc)
+            InternalVideoPlaylistRegistry.remove(playlistSessionId)
+            playlistSessionId = created.session.id
+            playlistIndex = created.initialIndex
+            discoverPlaylistSiblings(source)
+        } else {
+            playlistIndex = index
+        }
         if (oldToken != prepared.token) oldToken?.let(StreamDocumentRegistry::remove)
         oldSubtitleTokens.filterNot(prepared.subtitleTokens::contains).forEach(StreamDocumentRegistry::remove)
         armResume(source)
@@ -1187,8 +1657,11 @@ class VideoPlayerActivity : AppCompatActivity() {
         subtitleTokens: List<String>,
         holdForResume: Boolean,
         inheritTracks: Boolean,
-        boostFolder: String?,
+        source: InternalVideoSource?,
+        clip: LongRange?,
     ) {
+        historyRequest?.cancel()
+        playerView?.dismissControlMenu()
         // Drop the previous file's id before prepare callbacks, so a reset position
         // is not written over the progress just saved for that file.
         progressGid = 0L
@@ -1204,11 +1677,20 @@ class VideoPlayerActivity : AppCompatActivity() {
         subtitleChoiceFromHistory = false
         savedSubtitleTrack = null
         trackSupportsHdrToneMapping = null
+        fileColor = null
         hdrToneMappingFailed = false
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
             .apply {
                 if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+                if (clip != null) {
+                    setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clip.first)
+                            .setEndPositionMs(clip.last + 1)
+                            .build(),
+                    )
+                }
                 var selectFirstSubtitle = true
                 val subtitles = subtitleTokens.mapNotNull { token ->
                     val entry = StreamDocumentRegistry.get(token) ?: return@mapNotNull null
@@ -1233,9 +1715,10 @@ class VideoPlayerActivity : AppCompatActivity() {
             .build()
 
         // Start on the direct path. The selected video track enables tone mapping only if it is HDR.
+        val boostFolder = source?.audioBoostFolder()
         val boost = boostFolder?.let { sessionAudioBoostByFolder[it] } ?: 0
         playerView?.cancelSurfaceDrag()
-        startMediaItem(mediaItem, network, !holdForResume, Settings.MEDIA3_HDR, boostDb = boost)
+        startMediaItem(mediaItem, network, !holdForResume, Settings.MEDIA3_HDR, boostDb = boost, source = source)
         audioBoostFolder = boostFolder
     }
 
@@ -1257,18 +1740,47 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     private fun effectiveVideoColorMode(mode: Int): Int {
-        if (hdrToneMappingFailed || trackSupportsHdrToneMapping != true) return Settings.MEDIA3_HDR
+        // MEDIA3_HDR selects the unmodified renderer, without a tone-mapping shader.
+        if (forceSdr || hdrToneMappingFailed || trackSupportsHdrToneMapping != true) return Settings.MEDIA3_HDR
         if (mode !in Settings.MEDIA3_HDR..Settings.MEDIA3_SKIV_AUTO_WCG) return Settings.MEDIA3_HDR
         val sdrMode = Settings.media3SdrFallback(mode)
         return if (mode != sdrMode && (wideColorOutputFailed || !supportsWideColorGamut())) sdrMode else mode
     }
 
+    private fun applyDisplayColor(color: DisplayColor, force: Boolean = false) {
+        if (color == DisplayColor.AUTO) return
+        setReaderColorMode(hdr = color == DisplayColor.HDR, wideColor = color == DisplayColor.WCG, force = force)
+    }
+
     private fun applyVideoColorMode(mode: Int, force: Boolean = false) {
-        setReaderColorMode(
-            hdr = mode == Settings.MEDIA3_HDR,
-            wideColor = mode != Settings.media3SdrFallback(mode),
-            force = force,
-        )
+        // Recompute from the preference on every track change so an HDR upgrade
+        // lasts only as long as the current video needs it.
+        val output = when {
+            forceSdr -> DisplayColor.SDR
+            displayColor == DisplayColor.HDR -> DisplayColor.HDR
+            fileColor == null -> displayColor
+            fileColor == DisplayColor.HDR && mode == Settings.MEDIA3_HDR -> DisplayColor.HDR
+            displayColor == DisplayColor.WCG || fileColor == DisplayColor.WCG -> DisplayColor.WCG
+            mode != Settings.media3SdrFallback(mode) -> DisplayColor.WCG
+            else -> DisplayColor.SDR
+        }
+        applyDisplayColor(output, force)
+    }
+
+    private fun Tracks.displayColor(): DisplayColor {
+        for (group in groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO || !group.isSelected) continue
+            for (index in 0 until group.length) {
+                if (!group.isTrackSelected(index)) continue
+                val format = group.getTrackFormat(index)
+                return when {
+                    ColorInfo.isTransferHdr(format.colorInfo) || format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION -> DisplayColor.HDR
+                    format.colorInfo?.colorSpace == C.COLOR_SPACE_BT2020 -> DisplayColor.WCG
+                    else -> DisplayColor.SDR
+                }
+            }
+        }
+        return DisplayColor.SDR
     }
 
     private fun startMediaItem(
@@ -1280,6 +1792,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         preservePlaybackSettings: Boolean = false,
         audioOutputMode: Int = playerAudioMode,
         boostDb: Int = audioBoostDb,
+        source: InternalVideoSource? = mediaControlSource,
     ) {
         val previous = player
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
@@ -1307,7 +1820,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             .setPlaybackLooper(playbackThread.value.looper)
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    // Resume promptly after a seek while keeping the normal rebuffer thresholds.
+                    // Resume network playback promptly after a handoff without shrinking the forward buffer.
                     .setBufferDurationsMsForLocalPlayback(
                         DefaultLoadControl.DEFAULT_MIN_BUFFER_FOR_LOCAL_PLAYBACK_MS,
                         DefaultLoadControl.DEFAULT_MAX_BUFFER_FOR_LOCAL_PLAYBACK_MS,
@@ -1318,7 +1831,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                         DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
                         DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
                         200,
-                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                        1_500,
                     )
                     .build(),
             )
@@ -1328,9 +1841,10 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         val subtitles = Media3SubtitleParserFactory()
         val sources = if (network) DefaultDataSource.Factory(this, StreamDocDataSource.Factory()) else DefaultDataSource.Factory(this)
-        val mediaSourceFactory = DefaultMediaSourceFactory(this, videoExtractorsFactory(subtitles, sources = sources, softwareAvchdUri = softwareAvchdUri))
-            .setDataSourceFactory(sources)
+        fun factory(data: androidx.media3.datasource.DataSource.Factory) = DefaultMediaSourceFactory(this, videoExtractorsFactory(subtitles, sources = data, softwareAvchdUri = softwareAvchdUri))
+            .setDataSourceFactory(data)
             .setSubtitleParserFactory(subtitles)
+        val mediaSourceFactory = factory(sources)
         val exo = builder.setMediaSourceFactory(mediaSourceFactory).build()
         if (usb != null) exo.setPreferredAudioDevice(usb)
         exo.addAnalyticsListener(object : AnalyticsListener {
@@ -1349,16 +1863,38 @@ class VideoPlayerActivity : AppCompatActivity() {
                 if (player === exo) Log.w("VideoPlayer", "Dropped $droppedFrames video frames in ${elapsedMs}ms")
             }
         })
+        val retry = NetworkPlaybackRetry(exo) {
+            player === exo && network && !isFinishing && currentSource() !is InternalVideoSource.Local
+        }
         exo.addListener(
             object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (this@VideoPlayerActivity.player === exo && events.containsAny(
+                            Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                            Player.EVENT_PLAYBACK_STATE_CHANGED,
+                            Player.EVENT_IS_PLAYING_CHANGED,
+                            Player.EVENT_POSITION_DISCONTINUITY,
+                            Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                            Player.EVENT_TIMELINE_CHANGED,
+                        )
+                    ) {
+                        updateScreenOffService(exo)
+                    }
+                }
+
                 override fun onTracksChanged(tracks: Tracks) {
                     if (player !== exo) return
-                    val supportsToneMapping = tracks.supportsHdrToneMapping() ?: return
-                    if (trackSupportsHdrToneMapping == supportsToneMapping) return
+                    if (tracks.groups.isEmpty()) return
+                    val color = tracks.displayColor()
+                    val supportsToneMapping = tracks.supportsHdrToneMapping()
+                    if (fileColor == color && trackSupportsHdrToneMapping == supportsToneMapping) return
+                    fileColor = color
                     trackSupportsHdrToneMapping = supportsToneMapping
-                    if (effectiveVideoColorMode(requestedHdrMode) != playerHdrMode) {
+                    if (supportsToneMapping == null || effectiveVideoColorMode(requestedHdrMode) == playerHdrMode) {
+                        applyVideoColorMode(playerHdrMode)
+                    } else {
                         playerView?.post {
-                            if (player !== exo || trackSupportsHdrToneMapping != supportsToneMapping) return@post
+                            if (player !== exo || fileColor != color || trackSupportsHdrToneMapping != supportsToneMapping) return@post
                             val target = effectiveVideoColorMode(requestedHdrMode)
                             if (target != playerHdrMode) restartCurrentMediaItem(target)
                         }
@@ -1380,7 +1916,10 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onRenderedFirstFrame() {
-                    if (player === exo) renderedVideo = true
+                    if (player === exo) {
+                        renderedVideo = true
+                        if (chapterJob == null && chapters.isEmpty()) loadChapters(currentSource())
+                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1392,6 +1931,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (player !== exo) return
+                    retry.update()
                     if (playWhenReady && screenTimerExpired) {
                         screenTimerExpired = false
                         resetScreenTimer()
@@ -1406,6 +1946,9 @@ class VideoPlayerActivity : AppCompatActivity() {
                     if (player !== exo) return
                     updatePipParams()
                     if (isPlaying) {
+                        // The subsequent onEvents callback can now check privacy and register controls.
+                        playbackStarted = true
+                        preloadHistory()
                         scheduleProgressSave()
                     } else {
                         playerView?.removeCallbacks(progressSaveRunnable)
@@ -1428,6 +1971,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (retry.update(error)) return
                     val failed = (error as? ExoPlaybackException)?.rendererFormat
                     val uri = exo.currentMediaItem?.localConfiguration?.uri
                     if (player === exo && uri != null && uri != softwareAvchdUri &&
@@ -1497,9 +2041,11 @@ class VideoPlayerActivity : AppCompatActivity() {
             if (preservePlaybackSettings && previous != null) {
                 exo.trackSelectionParameters = previous.trackSelectionParameters
             }
+            applyPlaybackMode(exo, network)
             previous?.let { exo.playbackParameters = it.playbackParameters }
             exo.repeatMode = videoRepeatMode()
-            exo.setMediaItem(mediaItem, positionMs)
+            val joined = mediaItem.joinedSource(sources, ::factory)
+            if (joined == null) exo.setMediaItem(mediaItem, positionMs) else exo.setMediaSource(joined, positionMs)
             val frameRate = if (preservePlaybackSettings) previous?.videoFormat?.frameRate else null
             val effects = deinterlace.effects(frameRate ?: -1f, fieldOrder)
             if (hdrMode != Settings.MEDIA3_HDR || effects.isNotEmpty()) {
@@ -1507,7 +2053,9 @@ class VideoPlayerActivity : AppCompatActivity() {
                 exo.setVideoEffects(effects)
             }
             releasePlayer(nextMode = hdrMode)
+            mediaControlSource = source
             player = exo
+            if (playbackService != null && mediaControl != VideoMediaControl.OFF) updateScreenOffService(exo)
             playerUsesNetworkSource = network
             playerHdrMode = hdrMode
             playerAudioMode = audioOutputMode
@@ -1574,13 +2122,19 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun currentSource(): InternalVideoSource? = InternalVideoPlaylistRegistry.get(playlistSessionId)?.items?.getOrNull(playlistIndex)
 
     private fun armResume(source: InternalVideoSource?) {
+        chapterJob?.cancel()
+        chapterJob = null
+        loadChapters(null)
         val gid = source?.progressGid() ?: return
+        val disc = InternalVideoPlaylistRegistry.get(playlistSessionId)?.disc
+        val key = disc?.progressKey(source, playlistIndex)
+        discProgressKey = key
         progressGid = gid
         pendingResumeGid = gid
-        readProgressJob = lifecycleScope.launch {
+        readProgressJob = playbackReads.launch {
             val saved = progressIo.withLock {
                 try {
-                    EhDB.getVideoProgress(gid)
+                    EhDB.getVideoProgress(gid)?.forTitle(key)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1601,7 +2155,8 @@ class VideoPlayerActivity : AppCompatActivity() {
             pendingTrackDefaults = false
             savedSubtitleTrack = saved?.subtitleTrack
             val parameters = exo.trackSelectionParameters.buildUpon()
-            if (C.TRACK_TYPE_AUDIO !in manualTrackChoicesBeforeRestore &&
+            if (C.TRACK_TYPE_AUDIO !in exo.trackSelectionParameters.disabledTrackTypes &&
+                C.TRACK_TYPE_AUDIO !in manualTrackChoicesBeforeRestore &&
                 !parameters.restoreSiblingTrack(exo, C.TRACK_TYPE_AUDIO, siblingAudioChoice)
             ) {
                 parameters.restoreVideoTrack(exo, C.TRACK_TYPE_AUDIO, saved?.audioTrack)
@@ -1625,8 +2180,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         val duration = exo.duration
         val mode = Settings.media3PlaybackResume.value
-        if (duration != C.TIME_UNSET && mode != Settings.MEDIA3_RESUME_OFF &&
-            (mode != Settings.MEDIA3_RESUME_AUTO || duration > RESUME_AUTO_MIN_MS) &&
+        if (shouldResumeVideo(mode, duration) &&
             saved.page.toLong() in 1_000L until (duration - RESUME_END_MARGIN_MS)
         ) {
             exo.seekTo(saved.page.toLong())
@@ -1634,7 +2188,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         pendingResumeGid = 0L
         if (manualTrackChoicesBeforeRestore.isNotEmpty()) savePlaybackProgress()
         manualTrackChoicesBeforeRestore.clear()
-        if (!screenTimerExpired && (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || isInPictureInPictureMode)) {
+        if (!screenTimerExpired && (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || isInPictureInPictureMode || playingWithScreenOff)) {
             exo.playWhenReady = true
         }
     }
@@ -1647,6 +2201,8 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun savePlaybackProgress() {
         val gid = progressGid
+        val key = discProgressKey
+        val disc = InternalVideoPlaylistRegistry.get(playlistSessionId)?.disc != null
         if (gid == 0L || pendingResumeGid == gid) return
         val exo = player ?: return
         if (exo.isScrubbingModeEnabled || exo.currentTracks.isEmpty) return
@@ -1664,7 +2220,8 @@ class VideoPlayerActivity : AppCompatActivity() {
                         if (source != null && EhDB.loadGalleryInfo(gid) == null) {
                             OpenFileExternally.recordVideoPlaybackHistory(source)
                         }
-                        EhDB.putVideoProgress(progress)
+                        val row = if (disc) progress.mergeTitle(key, EhDB.getVideoProgress(gid)) else progress
+                        EhDB.putVideoProgress(row)
                     }.onFailure { Log.w("VideoPlayer", "Unable to save video progress", it) }
                 }
             }
@@ -1794,10 +2351,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         val previous = player
         PlaybackFocus.cancel(previous)
         player = null
+        playbackStarted = false
+        if (nextMode == null) updateScreenOffService(null)
         val leavingWideColor = playerHdrMode != Settings.media3SdrFallback(playerHdrMode) &&
             (nextMode == null || nextMode == Settings.media3SdrFallback(nextMode))
         if (ffmpegVideo || leavingWideColor) resetVideoSurface = true
-        if (nextMode == null || leavingWideColor) {
+        if (nextMode == null) {
             setReaderColorMode(hdr = false, wideColor = false)
         }
         ffmpegVideo = false
@@ -1812,11 +2371,14 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun updatePlaylistButtons() {
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId)
         val items = session?.items.orEmpty()
-        val previousEnabled = !changingItem && adjacentPlaylistIndex(items, -1) != null
-        val nextEnabled = !changingItem && adjacentPlaylistIndex(items, 1) != null
+        val position = player?.currentPosition ?: 0L
+        val previousEnabled = !changingItem && (chapters.adjacentChapter(position, -1) != null || adjacentPlaylistIndex(items, -1) != null)
+        val nextEnabled = !changingItem && (chapters.adjacentChapter(position, 1) != null || adjacentPlaylistIndex(items, 1) != null)
         findViewById<ImageButton>(R.id.video_previous).setEnabledAppearance(previousEnabled)
         findViewById<ImageButton>(R.id.video_next).setEnabledAppearance(nextEnabled)
-        val playlistEnabled = !changingItem && session?.discoverSiblings == false
+        findViewById<ImageButton>(R.id.video_history).setEnabledAppearance(!externalOpen && !changingItem)
+        updateScreenOffService(player)
+        val playlistEnabled = !externalOpen && !changingItem && session?.discoverSiblings == false
         findViewById<ImageButton>(R.id.video_playlist).setEnabledAppearance(playlistEnabled)
         updatePipParams()
     }
@@ -1835,6 +2397,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     companion object {
+        internal const val EXTRA_DISC_CLIP = "discClip"
         const val EXTRA_STREAM_TOKEN = "stream_token"
         const val EXTRA_SUBTITLE_TOKENS = "subtitle_tokens"
         const val EXTRA_TITLE = "title"
@@ -1846,7 +2409,6 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         private const val CONTROLLER_TIMEOUT_MS = 2_800
         private const val PROGRESS_SAVE_INTERVAL_MS = 5_000L
-        private const val RESUME_AUTO_MIN_MS = 3 * 60 * 1000L
         private const val RESUME_END_MARGIN_MS = 3_000L
         private const val ACTION_PIP_PLAY_PAUSE = "com.hippo.ehviewer.action.PIP_PLAY_PAUSE"
         private const val ACTION_PIP_PREVIOUS = "com.hippo.ehviewer.action.PIP_PREVIOUS"

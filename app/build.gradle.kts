@@ -83,11 +83,11 @@ android {
 
     defaultConfig {
         applicationId = "moe.tarsin.localviewer"
-        versionCode = 52
+        versionCode = 53
         versionName = if (snapshot) {
-            "1.14.19.1-SNAPSHOT"
+            "1.14.25.1-SNAPSHOT"
         } else {
-            "1.14.19.1"
+            "1.14.25.1"
         }
         buildConfigField("boolean", "SNAPSHOT", "$snapshot")
         buildConfigField("boolean", "JXL_ENCODER_ENABLED", "$jxlEncoderEnabled")
@@ -99,8 +99,7 @@ android {
             }
         }
         buildConfigField("String", "RAW_VERSION_NAME", "\"$versionName\"")
-        // Retain upstream provenance separately from the custom update version.
-        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.19\"")
+        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.25\"")
         buildConfigField("String", "COMMIT_SHA", "\"$commitSha\"")
         buildConfigField("long", "COMMIT_TIME", commitTime)
         buildConfigField("String", "REPO_NAME", "\"$repoName\"")
@@ -141,7 +140,6 @@ android {
         }
         jniLibs {
             excludes += "**/libdatastore_shared_counter.so" // DataStore multi-process
-            // Release JNI libraries are already stripped; no NDK is required.
             if (!rebuildNative) keepDebugSymbols += "**/*.so"
         }
         resources {

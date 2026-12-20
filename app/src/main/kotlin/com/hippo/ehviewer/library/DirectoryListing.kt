@@ -106,6 +106,8 @@ sealed interface BrowseEntry : BrowseVisibility {
         override val virtual: Boolean = false,
         /** Number of parent rows needed to expose all contents of this folder in Auto mode. */
         val autoPromotionCount: Int = 0,
+        /** True when the folder contains only DVD video files (.vob/.ifo/.bup, with at least one .vob). */
+        val isDvdFolder: Boolean = false,
         val music: IndexedAlbums? = null,
     ) : BrowseEntry
 
@@ -382,6 +384,8 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         val zipStale: Boolean = false,
         /** Number of parent rows needed to expose all contents of this folder in Auto mode. */
         val autoPromotionCount: Int = 0,
+        /** True when the folder contains only DVD video files (.vob/.ifo/.bup, with at least one .vob). */
+        val isDvdFolder: Boolean = false,
         val music: IndexedAlbums? = null,
     ) : BrowseEntryRemote
 
@@ -1329,7 +1333,7 @@ fun classifyRemoteListingWithPeeks(
                 }
                 val sHasVideo = peek.any {
                     !it.isDirectory && !it.name.startsWith('.') &&
-                        !isProtectedSystemName(it.name) && isBrowseVideoEntry(it.name, it.mimeType)
+                        !isProtectedSystemName(it.name) && (it.name.endsWith(".iso", true) || isBrowseVideoEntry(it.name, it.mimeType))
                 }
                 // Exclude sample/ so 1 real leaf + sample still promotes; sample never grand-peeked.
                 val leaves = peek.filter { it.isDirectory && isPromotableLeafDirName(it.name) }
@@ -1876,7 +1880,7 @@ fun classifyRemoteListingWithPeeks(
                     lastModifiedMs = e.lastModifiedMs,
                     hidden = e.hidden || isDotHiddenName(e.name),
                 )
-            isBrowseVideoEntry(e.name, e.mimeType) ->
+            e.name.endsWith(".iso", true) || isBrowseVideoEntry(e.name, e.mimeType) ->
                 videos += BrowseEntryRemote.VideoFile(
                     name = e.name,
                     size = e.size,
@@ -1918,6 +1922,7 @@ fun classifyRemoteListingWithPeeks(
         dirs[i] = directory.copy(music = indexAlbums(children, directory.relativeName, grandPeeks))
     }
     markFullyPromotedFolders(dirs, leafGalleries, videos, childPeeks, grandPeeks)
+    markDvdFolders(dirs, childPeeks, grandPeeks)
     dirs.sortWith { a, b -> naturalCompare(a.name, b.name) }
     leafGalleries.sortWith { a, b -> naturalCompare(a.name, b.name) }
     archives.sortWith { a, b -> naturalCompare(a.name, b.name) }
@@ -1989,6 +1994,46 @@ private fun markFullyPromotedFolders(
             }
         }
         if (fullyCovered) directories[i] = directory.copy(autoPromotionCount = requiredRows)
+    }
+}
+
+internal fun isDvdVideoFileName(name: String): Boolean {
+    val dot = name.lastIndexOf('.')
+    if (dot <= 0 || dot == name.lastIndex) return false
+    return when (name.substring(dot + 1).lowercase(Locale.ROOT)) {
+        "vob", "ifo", "bup" -> true
+        else -> false
+    }
+}
+
+internal fun isDvdVideoOnlyChildren(children: List<RemoteChild>): Boolean {
+    var hasVob = false
+    for (child in children) {
+        if (isProtectedSystemName(child.name) || isOsMetadataJunkName(child.name)) continue
+        if (child.isDirectory) {
+            if (isPromotableLeafDirName(child.name)) return false
+            continue
+        }
+        if (isDvdVideoFileName(child.name)) {
+            if (child.name.endsWith(".vob", ignoreCase = true)) hasVob = true
+            continue
+        }
+        if (isBrowseVideoEntry(child.name, child.mimeType)) return false
+    }
+    return hasVob
+}
+
+private fun markDvdFolders(
+    directories: MutableList<BrowseEntryRemote.Directory>,
+    childPeeks: Map<String, List<RemoteChild>>,
+    grandPeeks: Map<String, List<RemoteChild>>,
+) {
+    for (i in directories.indices) {
+        val dir = directories[i]
+        val peek = childPeeks[dir.relativeName] ?: grandPeeks[dir.relativeName] ?: continue
+        if (isDvdVideoOnlyChildren(peek)) {
+            directories[i] = dir.copy(isDvdFolder = true)
+        }
     }
 }
 
@@ -2186,7 +2231,8 @@ private fun classifyRemoteChild(
                 // Zip-as-dir: the archive is a folder that may hold documents.
                 if (zipAsDir && isZipArchiveFileName(e.name)) sawDocument = true
             }
-            isBrowseVideoEntry(e.name, e.mimeType) -> videoFileNames += e.name
+            // Promote ISO candidates like videos until the disc scanner classifies them.
+            e.name.endsWith(".iso", true) || isBrowseVideoEntry(e.name, e.mimeType) -> videoFileNames += e.name
             isBrowseDocumentFileName(e.name) -> sawDocument = true
         }
     }

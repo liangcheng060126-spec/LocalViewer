@@ -16,13 +16,13 @@
 package com.hippo.ehviewer
 
 import androidx.room.execSQL
+import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import arrow.fx.coroutines.resource
 import arrow.fx.coroutines.resourceScope
 import com.ehviewer.core.data.model.asEntity
 import com.ehviewer.core.database.EhDatabase
 import com.ehviewer.core.database.Schema17to18
-import com.ehviewer.core.database.getDatabasePath
 import com.ehviewer.core.database.model.DownloadArtist
 import com.ehviewer.core.database.model.DownloadDirname
 import com.ehviewer.core.database.model.DownloadInfo
@@ -35,17 +35,31 @@ import com.ehviewer.core.database.model.PageProgress
 import com.ehviewer.core.database.model.ProgressInfo
 import com.ehviewer.core.database.model.QuickSearch
 import com.ehviewer.core.database.roomDb
-import com.ehviewer.core.files.delete
 import com.ehviewer.core.files.sendTo
 import com.ehviewer.core.model.GalleryInfo
 import com.ehviewer.core.util.logcat
+import com.hippo.ehviewer.backup.saveBackupLocation
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_MUSIC
+import com.hippo.ehviewer.library.HISTORY_FILE_CATEGORY_VIDEO
 import com.hippo.ehviewer.library.HistoryHidePersist
+import com.hippo.ehviewer.library.LOCAL_BROWSE_TOKEN
+import com.hippo.ehviewer.library.LOCAL_FILE_TOKEN
+import com.hippo.ehviewer.library.LOCAL_GALLERY_TOKEN
 import com.hippo.ehviewer.library.LocalHistory
+import com.hippo.ehviewer.library.LocalLibrary
 import com.hippo.ehviewer.library.RemovableHistory
+import com.hippo.ehviewer.library.SMB_BROWSE_TOKEN
+import com.hippo.ehviewer.library.SMB_FILE_TOKEN
+import com.hippo.ehviewer.library.WEBDAV_BROWSE_TOKEN
+import com.hippo.ehviewer.library.WEBDAV_FILE_TOKEN
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import okio.Path
+import okio.Path.Companion.toOkioPath
+import splitties.init.appCtx
 
 object EhDB {
     private const val DB_NAME = "eh.db"
@@ -251,6 +265,24 @@ object EhDB {
     val historyLazyList
         get() = db.historyDao().joinListLazy()
 
+    private val folderTokens = listOf(LOCAL_BROWSE_TOKEN, SMB_BROWSE_TOKEN, WEBDAV_BROWSE_TOKEN)
+
+    internal val historyChanges
+        get() = db.invalidationTracker.createFlow("HISTORY", "GALLERIES")
+
+    internal val historyFolderPins
+        get() = db.historyDao().folderPins(folderTokens)
+
+    internal suspend fun historyFiles(limit: Int, offset: Int) = db.historyDao().historyFiles(folderTokens, limit, offset)
+
+    private val fileTokens = listOf(LOCAL_FILE_TOKEN, SMB_FILE_TOKEN, WEBDAV_FILE_TOKEN)
+
+    internal suspend fun musicHistory(limit: Int, offset: Int) = db.historyDao().taggedFiles(HISTORY_FILE_CATEGORY_MUSIC, fileTokens, limit, offset)
+
+    internal fun videoHistoryPage(beforeTime: Long, beforeGid: Long, pageSize: Int, includeHidden: Boolean) = db.historyDao().filePage(HISTORY_FILE_CATEGORY_VIDEO, fileTokens, beforeTime, beforeGid, pageSize, includeHidden)
+
+    internal suspend fun isHistoryHidden(gid: Long) = db.historyDao().isHidden(gid)
+
     val historyListFlow
         get() = db.historyDao().joinListFlow()
 
@@ -392,59 +424,108 @@ object EhDB {
         db.filterDao().update(filter)
     }
 
-    suspend fun exportDB(file: Path) {
-        db.useWriterConnection { conn ->
-            conn.execSQL("PRAGMA wal_checkpoint(FULL)")
-            conn.execSQL("VACUUM")
+    /** Filter a consistent snapshot. Never remove records from the live library during backup. */
+    private suspend fun exportVisibleHistory(file: File) {
+        val snapshot = File(file.parentFile, "history-snapshot.db")
+        db.useWriterConnection { it.execSQL("VACUUM INTO '${snapshot.absolutePath.replace("'", "''")}'") }
+        val copy = roomDb<EhDatabase>(snapshot.absolutePath) {}
+        try {
+            val history = copy.historyDao()
+            val rows = history.joinListFlow().first()
+            val hidden = history.hiddenGidsFlow().first().toHashSet()
+            val visible = HistoryHidePersist.withoutHiddenFolders(
+                rows.filterNot { it.gid in hidden },
+                Settings.historyHideFolders.value,
+                Settings.browseManualHiddenItems.value,
+            ).mapTo(hashSetOf()) { it.gid }
+            copy.useWriterConnection { connection ->
+                // Keep gallery metadata required by independent downloads and favorites.
+                for (batch in rows.filterNot { it.gid in visible }.chunked(500)) {
+                    val ids = batch.joinToString(",") { it.gid.toString() }
+                    connection.execSQL("DELETE FROM HISTORY WHERE GID IN ($ids)")
+                    connection.execSQL("DELETE FROM PROGRESS WHERE GID IN ($ids)")
+                    connection.execSQL(
+                        "DELETE FROM GALLERIES WHERE GID IN ($ids) " +
+                            "AND GID NOT IN (SELECT GID FROM LOCAL_FAVORITES) AND GID NOT IN (SELECT GID FROM DOWNLOADS)",
+                    )
+                }
+            }
+            // Resolve source IDs with no writer connection held on the snapshot. Room DAO
+            // calls can acquire their own connections, and the library is a separate database.
+            for (batch in copy.galleryDao().list().filter { it.token == LOCAL_GALLERY_TOKEN }.chunked(500)) {
+                val locations = LocalLibrary.loadGalleriesByIds(batch.map { it.gid }).associateBy { it.id }
+                val withLocations = batch.filter { row ->
+                    locations[row.gid]?.let { row.saveBackupLocation(it) } != null
+                }
+                if (withLocations.isNotEmpty()) copy.galleryDao().update(withLocations)
+            }
+            copy.useWriterConnection { connection ->
+                // A fresh file also excludes deleted records in free pages and the WAL.
+                connection.execSQL("VACUUM INTO '${file.absolutePath.replace("'", "''")}'")
+            }
+        } finally {
+            copy.close()
         }
-        val dbFile = getDatabasePath(DB_NAME)
-        dbFile sendTo file
     }
 
-    suspend fun importDB(file: Path) = resourceScope {
-        val tempDBName = "tmp.db"
-        val dbFile = getDatabasePath(tempDBName)
-        file sendTo dbFile
+    suspend fun exportDB(file: Path) {
+        val dir = Files.createTempDirectory(appCtx.noBackupFilesDir.toPath(), "history-").toFile()
+        try {
+            val filtered = File(dir, "history.db")
+            exportVisibleHistory(filtered)
+            filtered.toOkioPath() sendTo file
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    suspend fun importDB(file: Path, remap: (GalleryEntity) -> Boolean) = resourceScope {
+        // Room may migrate this copy. Keep its journal and WAL in private backup staging.
+        val backupDb = file.toString()
         val oldDB = resource {
-            roomDb<EhDatabase>(tempDBName) {
+            roomDb<EhDatabase>(backupDb) {
                 addMigrations(Schema17to18())
             }
-        } release { db ->
-            db.close()
-            dbFile.delete()
+        } release { it.close() }
+
+        val gids = mutableMapOf<Long, Long>()
+        val galleries = oldDB.galleryDao().list().filter { row ->
+            val oldId = row.gid
+            remap(row).also { if (it) gids[oldId] = row.gid }
         }
-
-        db.galleryDao().insertOrIgnore(oldDB.galleryDao().list())
-        db.progressDao().insertOrIgnore(oldDB.progressDao().list())
-
-        val downloadLabelList = oldDB.downloadLabelDao().list()
-
-        oldDB.downloadDirnameDao().list().let {
-            importDownloadDirname(it)
+        val progress = oldDB.progressDao().list().mapNotNull { row ->
+            gids[row.gid]?.let { ProgressInfo(it, row.page, row.audioTrack, row.subtitleTrack, row.discTitles) }
         }
-
-        val downloadInfoList = oldDB.downloadsDao().joinList().asReversed()
-
-        val historyInfoList = oldDB.historyDao().list()
-        importHistoryInfo(historyInfoList)
+        val historyRows = oldDB.historyDao().list()
+        val history = historyRows.mapNotNull { row ->
+            gids[row.gid]?.let { HistoryInfo(it, row.time, row.hidden) }
+        }
+        val favorites = oldDB.localFavoritesDao().list().mapNotNull { row ->
+            gids[row.gid]?.let { LocalFavoriteInfo(it, row.time) }
+        }
+        val directories = oldDB.downloadDirnameDao().list().mapNotNull { row ->
+            gids[row.gid]?.let { row.copy(gid = it) }
+        }
+        val filters = oldDB.filterDao().list()
 
         val quickSearchList = oldDB.quickSearchDao().list()
-        val currentQuickSearchList = db.quickSearchDao().list()
-        val offset = currentQuickSearchList.size
-        val importList = quickSearchList.filter { newQS ->
-            currentQuickSearchList.none { it.name == newQS.name }
-        }.onEachIndexed { index, q ->
-            q.id = null
-            q.position = index + offset
+        db.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                db.galleryDao().insertOrIgnore(galleries)
+                db.progressDao().insertOrIgnore(progress)
+                importDownloadDirname(directories)
+                importHistoryInfo(history)
+                val current = db.quickSearchDao().list()
+                val searches = quickSearchList.filter { imported -> current.none { it.name == imported.name } }
+                searches.forEachIndexed { index, search ->
+                    search.id = null
+                    search.position = current.size + index
+                }
+                importQuickSearch(searches)
+                importLocalFavorites(favorites)
+                filters.forEach { addFilter(it) }
+            }
         }
-        importQuickSearch(importList)
-
-        oldDB.localFavoritesDao().list().let {
-            importLocalFavorites(it)
-        }
-
-        oldDB.filterDao().list().forEach {
-            addFilter(it)
-        }
+        historyRows.size - history.size
     }
 }

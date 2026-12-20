@@ -52,6 +52,7 @@ fun GalleryPager(
     slideshowAutoScroll: SlideshowAutoScrollState? = null,
 ) {
     val isPagerType = !ReadingModeType.isWebtoon(type)
+    val tapPolicy = readerTapPolicy()
     val pressHoldZoom by Settings.pressHoldZoom.collectAsState()
     val pagerDual = isPagerDual(dualActive, type)
     val pagerNavigation by Settings.readerPagerNav.collectAsState()
@@ -143,8 +144,14 @@ fun GalleryPager(
             pageLoader.pages.getOrNull(index)?.let(onSelectPage)
         },
     ) {
+        val childTapPolicy = if (LocalReaderAutoTurnActive.current) {
+            ReaderTapPolicy(Settings.DOUBLE_TAP_OFF, false)
+        } else {
+            tapPolicy
+        }
         if (isPagerType) {
             PagerViewer(
+                tapPolicy = childTapPolicy,
                 pagerState = pagerState,
                 isRtl = type == RIGHT_TO_LEFT,
                 isVertical = type == VERTICAL,
@@ -164,6 +171,7 @@ fun GalleryPager(
             )
         } else {
             WebtoonViewer(
+                tapPolicy = childTapPolicy,
                 stripState = webtoonStripState,
                 withGaps = type == CONTINUOUS_VERTICAL,
                 pageLoader = pageLoader,

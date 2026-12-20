@@ -83,6 +83,7 @@
     <string name="usb_drive_connected">%1$s を接続しました</string>
     <string name="usb_drive_open">開く</string>
     <string name="browse_menu_hide_from_history">履歴に表示しない</string>
+    <string name="browse_history_locked">履歴をロックしました。新しい履歴は保存されません。</string>
     <string name="browse_galleries">ギャラリー</string>
     <string name="browse_photos">写真</string>
     <string name="browse_favorites">お気に入り</string>
@@ -148,6 +149,8 @@
     <string name="image_conversion_quality_mid">中</string>
     <string name="image_conversion_quality_low">低</string>
     <string name="image_conversion_quality_custom">カスタム</string>
+    <string name="image_conversion_jxl_xyb">JXL XYB</string>
+    <string name="image_conversion_jxl_xyb_summary">非可逆 JXL 変換時に埋め込みプロファイルが sRGB または Display P3 に一致する場合は XYB を使用します。その他の ICC プロファイルは保持します。</string>
     <string name="image_conversion_jxl_jpeg_transcoding">JXL JPEG 可逆トランスコード</string>
     <string name="image_conversion_jxl_jpeg_transcoding_summary">JPEG から JPEG XL への変換時に、距離設定に関係なく元の JPEG データを保持します。</string>
     <string name="image_conversion_jxl_distance">JPEG XL 距離</string>
@@ -342,7 +345,7 @@
     <string name="settings_reader_allow_network_cache_archives">アーカイブのネットワークキャッシュを許可</string>
     <string name="settings_reader_allow_network_cache_archives_summary">ネットワークキャッシュ無効時でも RAR/7z ソリッドアーカイブの展開ページをディスクに保持します。ZIP は引き続きスキップします。</string>
     <string name="settings_reader_network_cache_compression">ネットワークキャッシュ圧縮</string>
-    <string name="settings_reader_network_cache_compression_summary">ネットワークページのキャッシュ時に非効率な形式（PNG、JXR、BMP、JP2）を圧縮します。自動は 8bit SDR に WebP、HDR または 8bit 超に JXL を使用します。</string>
+    <string name="settings_reader_network_cache_compression_summary">ネットワークページのキャッシュ時に非効率な形式（PNG、JXR、BMP、JP2）を圧縮します。自動では SDR と HDR の両方で JXL を優先します。</string>
     <string name="settings_reader_network_cache_compress_lossy">非可逆形式も圧縮</string>
     <string name="settings_reader_network_cache_compress_lossy_summary">512 KiB を超える対象の静止画を再圧縮します。WebP、HEIC、AVIF は対象外です。</string>
     <string name="network_cache_compression_original">オリジナル</string>
@@ -1029,7 +1032,11 @@
     <string name="pref_reader_hide_fab">フローティングアクションボタンを非表示</string>
     <string name="pref_reader_hide_top_bar">トップバーを非表示</string>
     <string name="pref_show_reader_seekbar">ページジャンプシークバーを表示</string>
-    <string name="pref_double_tap_to_zoom">ダブルタップで拡大</string>
+    <string name="pref_double_tap_actions">ダブルタップの動作</string>
+    <string name="pref_double_tap_zoom">ズーム</string>
+    <string name="pref_double_tap_exit">ビューアを終了</string>
+    <string name="pref_double_tap_gallery">次のギャラリー</string>
+    <string name="pref_fast_tap">シングルタップに即時反応</string>
     <string name="pref_auto_rotate_to_fit">画面に合わせて自動回転</string>
     <string name="pref_auto_rotate_to_fit_summary">画像の長辺を画面の長辺に合わせる</string>
     <string name="pref_auto_rotate_clockwise">自動回転を時計回り（オフ：反時計回り）</string>
@@ -1272,6 +1279,7 @@
     <string name="pref_slideshow_next_gallery">次のギャラリー</string>
     <string name="slideshow_info_iso">%1$d</string>
     <string name="transfer_server_copy">サーバー側コピー</string>
+    <string name="transfer_share_to_upload">共有からアップロード</string>
     <string name="transfer_share_target">アップロード</string>
     <string name="transfer_upload">アップロード</string>
     <string name="transfer_upload_to">アップロード先</string>
@@ -1293,7 +1301,7 @@
     <string name="transfer_paused">一時停止中</string>
     <string name="transfer_upload_stopped_summary">%1$d/%2$d/%3$d/%4$d ファイル転送済み。アップロードを停止しました。</string>
     <string name="browse_task_finished_summary">タスク完了：%1$d/%2$d 件成功、%3$d 件失敗。</string>
-    <string name="transfer_upload_finished_summary">%1$d/%2$d/%3$d/%4$d ファイルのアップロードが完了しました。</string>
+    <string name="transfer_upload_finished_summary">%1$d/%2$d/%3$d/%4$d %5$s へのアップロードが完了しました。</string>
     <string name="transfer_stopped">停止済み</string>
     <string name="transfer_skipped">スキップ済み</string>
     <string name="transfer_show">表示</string>
@@ -1309,6 +1317,9 @@
     <string name="explorer_duplicate">ウィンドウを複製</string>
     <string name="explorer_save_path">パスを保存</string>
     <string name="browse_open_in_new_tab">新しいタブで開く</string>
+    <string name="browse_added_to_saved_path">%s を保存済みのパスに追加しました</string>
+    <string name="browse_removed_from_saved_path">%s を保存済みのパスから削除しました</string>
+    <string name="browse_hidden_path_blocked">非表示のパスは長押しで保存できません。</string>
     <string name="browse_save_to_paths">保存済みパスに追加</string>
     <string name="explorer_close_all_windows">すべてのウィンドウを閉じる</string>
     <string name="action_trash">ゴミ箱に移動</string>
@@ -1382,6 +1393,9 @@
     <string name="http_share_access_always">常に許可</string>
     <string name="settings_privacy_clear_http_share_access">HTTP 共有のアクセス許可をクリア</string>
     <string name="http_share_access_cleared">HTTP 共有のアクセス許可をクリアしました</string>
+    <string name="settings_media3_smart_history">Media3 スマート履歴</string>
+    <string name="media3_history_folder">同じフォルダ</string>
+    <string name="media3_history_tree">同じフォルダツリー</string>
     <string name="settings_media3_frame_grab">Media3 フレーム保存</string>
     <string name="settings_media3_frame_grab_off">オフ</string>
     <string name="settings_media3_frame_grab_on">オン</string>
@@ -1390,4 +1404,7 @@
     <string name="video_frame_grab_off">フレーム保存はオフです。</string>
     <string name="video_frame_grab_hidden_off">非表示の動画ではフレーム保存はオフです。</string>
     <string name="video_frame_grab_hidden_hint">この非表示の動画のフレームを保存するには、フレーム保存ボタンを長押ししてください。</string>
+    <string name="alist_add_storage">OpenList クラウドストレージを追加</string>
+    <string name="import_backup">バックアップをインポート</string>
+    <string name="openlist_download_hint">クラウドストレージを追加するには、最新リリースから LocalViewer-openlist-arm64-v8a.apk をダウンロードしてください。</string>
 </resources>

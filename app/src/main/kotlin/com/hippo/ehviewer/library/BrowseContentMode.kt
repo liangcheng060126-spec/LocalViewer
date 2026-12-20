@@ -304,6 +304,8 @@ fun List<BrowseEntry>.filterByContentMode(
             when {
                 e.virtual || (!showHiddenFiles && e.isHidden) -> emptyList()
                 e is BrowseEntry.RegularFile && musicFile(e.name) -> listOf(e)
+                e is BrowseEntry.VideoFile && e.name.endsWith(".iso", true) ->
+                    listOf(BrowseEntry.RegularFile(e.name, e.path, e.size, e.lastModifiedMs, e.hidden, e.manualHidden))
                 e is BrowseEntry.Directory -> musicRows<BrowseEntry>(e, e.relativeName, e.music, showHiddenFiles, showVirtualGalleries) { child, origin ->
                     BrowseEntry.RegularFile(
                         name = child.name,
@@ -448,6 +450,8 @@ fun List<BrowseEntryRemote>.filterRemoteByContentMode(
             when {
                 e.virtual || (!showHiddenFiles && e.isHidden) || e.isUnderUnreachableFolder(unreachable) -> emptyList()
                 e is BrowseEntryRemote.RegularFile && musicFile(e.name) -> listOf(e)
+                e is BrowseEntryRemote.VideoFile && e.name.endsWith(".iso", true) ->
+                    listOf(BrowseEntryRemote.RegularFile(e.name, e.fileName, e.size, e.lastModifiedMs, e.hidden, e.manualHidden))
                 e is BrowseEntryRemote.Directory -> musicRows<BrowseEntryRemote>(e, e.relativeName, e.music, showHiddenFiles, showVirtualGalleries) { child, origin ->
                     BrowseEntryRemote.RegularFile(
                         name = child.name,
@@ -726,6 +730,7 @@ fun List<BrowseEntry>.filterByContentModeWithFolderFallback(
     allTypes: Boolean = false,
     showSmallGalleries: Boolean = true,
     smallGalleryMinPages: Int = 5,
+    allowFolderFallback: Boolean = true,
 ): BrowseFilteredEntries<BrowseEntry> {
     val primary = filterByContentMode(
         mode,
@@ -734,7 +739,7 @@ fun List<BrowseEntry>.filterByContentModeWithFolderFallback(
         maxVirtualGallerySubfolders,
         allTypes = allTypes,
     ).filterSmallGalleries(showSmallGalleries, smallGalleryMinPages)
-    if (primary.isNotEmpty() || mode == BrowseContentMode.Folder || allTypes) {
+    if (!allowFolderFallback || primary.isNotEmpty() || mode == BrowseContentMode.Folder || allTypes) {
         return BrowseFilteredEntries(primary, mode)
     }
     val fallback = filterByContentMode(
@@ -760,6 +765,7 @@ fun List<BrowseEntryRemote>.filterRemoteByContentModeWithFolderFallback(
     allTypes: Boolean = false,
     showSmallGalleries: Boolean = true,
     smallGalleryMinPages: Int = 5,
+    allowFolderFallback: Boolean = true,
 ): BrowseFilteredEntries<BrowseEntryRemote> {
     val primary = filterRemoteByContentMode(
         mode,
@@ -768,7 +774,7 @@ fun List<BrowseEntryRemote>.filterRemoteByContentModeWithFolderFallback(
         maxVirtualGallerySubfolders,
         allTypes = allTypes,
     ).filterRemoteSmallGalleries(showSmallGalleries, smallGalleryMinPages)
-    if (primary.isNotEmpty() || mode == BrowseContentMode.Folder || allTypes) {
+    if (!allowFolderFallback || primary.isNotEmpty() || mode == BrowseContentMode.Folder || allTypes) {
         return BrowseFilteredEntries(primary, mode)
     }
     val fallback = filterRemoteByContentMode(

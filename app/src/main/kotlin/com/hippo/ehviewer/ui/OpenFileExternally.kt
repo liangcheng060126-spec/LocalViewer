@@ -70,10 +70,14 @@ import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.ui.main.BrowseOriginCache
 import com.hippo.ehviewer.ui.main.BrowseSaveTransfers
 import com.hippo.ehviewer.ui.main.ByteCounter
+import com.hippo.ehviewer.ui.player.DiscPlaylist
 import com.hippo.ehviewer.ui.player.InternalVideoPlaylistRegistry
 import com.hippo.ehviewer.ui.player.InternalVideoSource
 import com.hippo.ehviewer.ui.player.PreparedInternalVideo
+import com.hippo.ehviewer.ui.player.discPlaylist
+import com.hippo.ehviewer.ui.player.orderedVideo
 import com.hippo.ehviewer.util.PrivacyLog
+import com.hippo.ehviewer.util.addTextToClipboard
 import com.hippo.ehviewer.webdav.WebDavArchiveByteSource
 import com.hippo.ehviewer.webdav.WebDavClient
 import com.hippo.ehviewer.webdav.WebDavGateway
@@ -108,18 +112,20 @@ object OpenFileExternally {
     suspend fun recordVideoPlaybackHistory(source: InternalVideoSource) {
         when (source) {
             is InternalVideoSource.Local ->
-                LocalHistory.recordLocalFile(source.path, title = source.displayName)
+                LocalHistory.recordLocalFile(source.path, title = source.displayName, confirmedVideo = true)
             is InternalVideoSource.Smb ->
                 LocalHistory.recordSmbFile(
                     sourceId = source.sourceId,
                     remotePath = source.remotePath,
                     title = source.displayName,
+                    confirmedVideo = true,
                 )
             is InternalVideoSource.WebDav ->
                 LocalHistory.recordWebDavFile(
                     sourceId = source.sourceId,
                     remotePath = source.remotePath,
                     title = source.displayName,
+                    confirmedVideo = true,
                 )
         }
     }
@@ -681,19 +687,32 @@ object OpenFileExternally {
         }
     }
 
-    private suspend fun launchInternalVideo(
+    internal suspend fun launchInternalVideo(
         context: Context,
         current: InternalVideoSource,
         candidates: List<InternalVideoSource>,
         displayName: String,
         mimeType: String,
+        scannedDisc: com.hippo.ehviewer.ui.player.DiscPlaylist? = null,
     ) {
-        val created = InternalVideoPlaylistRegistry.create(current, candidates)
+        val disc = scannedDisc ?: current.discPlaylist()
+        val created = if (disc == null) InternalVideoPlaylistRegistry.create(current, candidates) else InternalVideoPlaylistRegistry.createDisc(current, disc)
         try {
             if (current !is InternalVideoSource.Local) {
                 SmbGateway.beginVideoPlay("prepare:${current.javaClass.simpleName}")
             }
-            val prepared = prepareInternalVideo(current, displayName, mimeType)
+            if (disc == null) {
+                val intent = Intent(context, VideoPlayerActivity::class.java).apply {
+                    type = mimeType
+                    putExtra(VideoPlayerActivity.EXTRA_TITLE, displayName)
+                    putExtra(VideoPlayerActivity.EXTRA_PLAYLIST_SESSION, created.session.id)
+                    putExtra(VideoPlayerActivity.EXTRA_PLAYLIST_INDEX, created.initialIndex)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                withUIContext { context.startActivity(intent) }
+                return
+            }
+            val prepared = disc.prepare(created.initialIndex)
             launchStreamdoc(
                 context = context,
                 token = prepared.token,
@@ -704,6 +723,7 @@ object OpenFileExternally {
                 playlistSessionId = created.session.id,
                 playlistIndex = created.initialIndex,
                 subtitleTokens = prepared.subtitleTokens,
+                clip = prepared.clip,
             )
         } catch (e: Throwable) {
             InternalVideoPlaylistRegistry.remove(created.session.id)
@@ -740,14 +760,19 @@ object OpenFileExternally {
         displayName: String = source.displayName,
         mimeType: String = source.mimeType,
     ): PreparedInternalVideo {
+        var markers: com.hippo.ehviewer.ui.player.MatroskaChapters? = null
+        if (displayName.endsWith(".mkv", true)) source.orderedVideo { markers = it }?.let { return it }
+        val smbAccess = (source as? InternalVideoSource.Smb)?.let { loadSmbAccess(it.sourceId) }
+        val davAccess = (source as? InternalVideoSource.WebDav)?.let { loadWebDavAccess(it.sourceId) }
         val token = when (source) {
             is InternalVideoSource.Local ->
                 registerLocalStreamdoc(source.path, displayName, mimeType)
             is InternalVideoSource.Smb ->
-                registerSmbStreamdoc(source.sourceId, source.remotePath, displayName, mimeType)
+                registerSmbStreamdoc(source.sourceId, source.remotePath, displayName, mimeType, access = smbAccess)
             is InternalVideoSource.WebDav ->
-                registerWebDavStreamdoc(source.sourceId, source.remotePath, displayName, mimeType)
+                registerWebDavStreamdoc(source.sourceId, source.remotePath, displayName, mimeType, access = davAccess)
         }
+        StreamDocumentRegistry.get(token)?.videoChapters = markers
         val subtitleTokens = ArrayList<String>()
         try {
             val names = when (source) {
@@ -755,32 +780,14 @@ object OpenFileExternally {
                     SidecarSubtitles.matchSiblings(displayName, findLocalSiblingNames(source.path))
                 }
                 is InternalVideoSource.Smb -> {
-                    val smb = withIOContext { SmbRepository.load(source.sourceId) }
-                    if (smb == null) {
-                        emptyList()
-                    } else {
-                        findSmbSidecarNames(
-                            source.sourceId,
-                            smb,
-                            SmbPasswordStore.get(source.sourceId),
-                            source.remotePath,
-                            displayName,
-                        ).filter(SidecarSubtitles::isSubtitleFileName)
-                    }
+                    val (smb, password) = requireNotNull(smbAccess)
+                    findSmbSidecarNames(source.sourceId, smb, password, source.remotePath, displayName)
+                        .filter(SidecarSubtitles::isSubtitleFileName)
                 }
                 is InternalVideoSource.WebDav -> {
-                    val dav = withIOContext { WebDavRepository.load(source.sourceId) }
-                    if (dav == null) {
-                        emptyList()
-                    } else {
-                        findWebDavSidecarNames(
-                            source.sourceId,
-                            dav,
-                            WebDavPasswordStore.get(source.sourceId),
-                            source.remotePath,
-                            displayName,
-                        ).filter(SidecarSubtitles::isSubtitleFileName)
-                    }
+                    val (dav, password) = requireNotNull(davAccess)
+                    findWebDavSidecarNames(source.sourceId, dav, password, source.remotePath, displayName)
+                        .filter(SidecarSubtitles::isSubtitleFileName)
                 }
             }.filter { SidecarSubtitles.mimeTypeForSubtitle(it) in INTERNAL_SUBTITLE_MIMES }
                 .take(MAX_INTERNAL_SUBTITLES)
@@ -797,6 +804,7 @@ object OpenFileExternally {
                             SmbGateway.joinRelativePath(parentRelative(source.remotePath), name),
                             name,
                             subMime,
+                            access = smbAccess,
                             probeSize = false,
                         )
                         is InternalVideoSource.WebDav -> registerWebDavStreamdoc(
@@ -804,6 +812,7 @@ object OpenFileExternally {
                             WebDavGateway.joinRelative(parentRelative(source.remotePath), name),
                             name,
                             subMime,
+                            access = davAccess,
                             probeSize = false,
                         )
                     }
@@ -999,11 +1008,53 @@ object OpenFileExternally {
     /** Folder access shares one token; restricted access keeps one token per opened video. */
     private fun httpSessionKey(dirKey: String, accessDir: Boolean, displayName: String): String = if (accessDir) "$dirKey|folder" else "$dirKey|file:${displayName.length}:$displayName"
 
+    private suspend fun prepareDiscHttp(source: InternalVideoSource, playlist: DiscPlaylist): PreparedHttpVideo = withIOContext {
+        val index = if (source.displayName.endsWith(".iso", true)) {
+            playlist.titles.indices.maxBy { playlist.titles[it].durationMs }
+        } else {
+            playlist.initialIndex
+        }
+        val title = playlist.titles[index]
+        val dvd = title.name.endsWith(".vob", true)
+        val name = source.displayName.substringBeforeLast('.') + if (dvd) ".vob" else ".m2ts"
+        val mime = if (dvd) "video/mpeg" else "video/mp2t"
+        val network = source !is InternalVideoSource.Local
+        val (session, reused) = withDirHttpSession(network, "disc:${source.identity}:$index") { session, _ ->
+            session.put(
+                ExternalHttpStreamServer.FileEntry(
+                    displayName = name,
+                    mimeType = mime,
+                    sizeBytes = title.byteSize,
+                    onPlaybackStart = { scheduleRecordVideoPlaybackHistory(source) },
+                    open = { ExternalHttpStreamServer.ArchiveBody(playlist.openTitle(index)) },
+                ),
+            )
+        }
+        PreparedHttpVideo(session, reused, ExternalHttpStreamServer.uriFor(session.id, name), name, mime, accessDir = false)
+    }
+
+    internal suspend fun externalDisc(context: Context, source: InternalVideoSource, playlist: DiscPlaylist, copyUrl: Boolean) {
+        if (source !is InternalVideoSource.Local) requestStreamNotificationPermission(context)
+        val prepared = prepareDiscHttp(source, playlist)
+        try {
+            if (copyUrl) {
+                withUIContext { with(context) { addTextToClipboard(prepared.videoUri.toString()) } }
+            } else {
+                launchHttpView(context, prepared.videoUri, prepared.displayName, prepared.mimeType, prepared.session, prepared.accessDir)
+            }
+        } catch (e: Throwable) {
+            if (!prepared.reused) ExternalHttpStreamServer.removeSession(prepared.session.id)
+            throw e
+        }
+    }
+
     private suspend fun prepareLocalVideoHttp(
         pathStr: String,
         displayName: String,
         mimeType: String,
     ): PreparedHttpVideo {
+        val video = InternalVideoSource.Local(pathStr)
+        video.discPlaylist()?.let { return prepareDiscHttp(video, it) }
         val accessDir = accessDirEnabled()
         val dirKey = httpSessionKey(localDirKey(pathStr), accessDir, displayName)
         val (session, reused) = withIOContext {
@@ -1076,6 +1127,8 @@ object OpenFileExternally {
         mimeType: String,
     ): PreparedHttpVideo {
         requestStreamNotificationPermission(context)
+        val video = InternalVideoSource.Smb(sourceId, remoteRelativeFile)
+        video.discPlaylist()?.let { return prepareDiscHttp(video, it) }
         val accessDir = accessDirEnabled()
         val (session, reused) = withIOContext {
             val source = SmbRepository.load(sourceId) ?: throw IOException("SMB source missing")
@@ -1165,6 +1218,8 @@ object OpenFileExternally {
         mimeType: String,
     ): PreparedHttpVideo {
         requestStreamNotificationPermission(context)
+        val video = InternalVideoSource.WebDav(sourceId, remoteRelativeFile)
+        video.discPlaylist()?.let { return prepareDiscHttp(video, it) }
         val accessDir = accessDirEnabled()
         val (session, reused) = withIOContext {
             val source = WebDavRepository.load(sourceId) ?: throw IOException("WebDAV source missing")
@@ -2377,17 +2432,22 @@ object OpenFileExternally {
         error("empty or unreachable file")
     }
 
+    private suspend fun loadSmbAccess(sourceId: Long) = withIOContext {
+        val source =
+            SmbRepository.load(sourceId) ?: throw IOException("SMB source missing")
+        val password = SmbPasswordStore.get(sourceId)
+        source to password
+    }
+
     private suspend fun registerSmbStreamdoc(
         sourceId: Long,
         remoteRelativeFile: String,
         displayName: String,
         mimeType: String,
         probeSize: Boolean = true,
+        access: Pair<SmbSourceEntity, String>? = null,
     ): String {
-        val source = withIOContext {
-            SmbRepository.load(sourceId) ?: throw IOException("SMB source missing")
-        }
-        val password = SmbPasswordStore.get(sourceId)
+        val (source, password) = access ?: loadSmbAccess(sourceId)
         val isVideo = DefaultVideoPlayer.isVideoMime(mimeType) || isBrowseVideoFileName(displayName)
         // Video size is taken from the sticky open. A browse-pool STAT waits behind thumbs
         // and the data NIO group; PDF/archives still probe so viewers get Content-Length.
@@ -2421,17 +2481,22 @@ object OpenFileExternally {
         )
     }
 
+    private suspend fun loadWebDavAccess(sourceId: Long) = withIOContext {
+        val source =
+            WebDavRepository.load(sourceId) ?: throw IOException("WebDAV source missing")
+        val password = WebDavPasswordStore.get(sourceId)
+        source to password
+    }
+
     private suspend fun registerWebDavStreamdoc(
         sourceId: Long,
         remoteRelativeFile: String,
         displayName: String,
         mimeType: String,
         probeSize: Boolean = true,
+        access: Pair<WebDavSourceEntity, String>? = null,
     ): String {
-        val source = withIOContext {
-            WebDavRepository.load(sourceId) ?: throw IOException("WebDAV source missing")
-        }
-        val password = WebDavPasswordStore.get(sourceId)
+        val (source, password) = access ?: loadWebDavAccess(sourceId)
         val isVideo = DefaultVideoPlayer.isVideoMime(mimeType) || isBrowseVideoFileName(displayName)
         val ebookCacheKey = "webdav:$sourceId:${remoteRelativeFile.trim('/')}"
         val sizeBytes = if (isVideo || !probeSize) {
@@ -2661,6 +2726,7 @@ object OpenFileExternally {
         playlistIndex: Int = 0,
         subtitleTokens: List<String> = emptyList(),
         usePreferredPlayer: Boolean = true,
+        clip: LongRange? = null,
     ) {
         val uri = StreamDocumentProvider.uriFor(token, displayName)
         try {
@@ -2678,6 +2744,7 @@ object OpenFileExternally {
                     playlistIndex = playlistIndex,
                     subtitleTokens = subtitleTokens,
                 ).apply {
+                    if (clip != null) putExtra(VideoPlayerActivity.EXTRA_DISC_CLIP, longArrayOf(clip.first, clip.last + 1))
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }

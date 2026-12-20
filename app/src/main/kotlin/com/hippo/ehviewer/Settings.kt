@@ -9,6 +9,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferencesFileSerializer
+import androidx.datastore.preferences.core.edit
 import com.ehviewer.core.preferences.DataStorePreferences
 import com.ehviewer.core.preferences.PrefDelegate
 import com.ehviewer.core.preferences.edit
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.map
 
@@ -67,6 +71,36 @@ fun <T> PrefDelegate<T>.asMutableState(): MutableState<T> {
 }
 
 object Settings : DataStorePreferences(null) {
+    // Device secrets and consent must never migrate or be reset by an imported file.
+    private val deviceOnly = setOf(
+        "external_video_token_salt",
+        "plugins_enabled",
+        "plugin_easytier",
+        "plugin_openlist",
+        "music_skip_host_warning",
+        "music_skip_native_warning",
+        "music_skip_direct_dop_warning",
+        "music_skip_dop_warning",
+    )
+
+    internal suspend fun exportPreferences(output: java.io.OutputStream) {
+        val values = dataStore.data.first().toMutablePreferences()
+        values.asMap().keys.toList().filter { it.name in deviceOnly }.forEach { values.remove(it) }
+        PreferencesFileSerializer.writeTo(values, output)
+    }
+
+    internal suspend fun restorePreferences(values: Preferences) {
+        validateImportedPreferences(values)
+        dataStore.edit { prefs ->
+            values.asMap().forEach { (key, value) ->
+                if (key.name !in deviceOnly) {
+                    @Suppress("UNCHECKED_CAST")
+                    prefs[key as Preferences.Key<Any>] = value
+                }
+            }
+        }
+    }
+
     @Suppress("ktlint:standard:backing-property-naming")
     private val _favFlow = MutableSharedFlow<Unit>()
     val favChangesFlow = _favFlow.debounce(1000)
@@ -177,9 +211,9 @@ object Settings : DataStorePreferences(null) {
      * When false: tap → external; long-press → Media3.
      * Settings → General.
      */
-    val useMedia3Player = boolPref("use_media3_player", true)
+    val useMedia3Player = boolPref("use_media3_player_v2", true)
     val media3KeepScreenOnMode = intPref("media3_keep_screen_on_mode", KeepScreenOnMode.ON.prefValue)
-    val media3HoldSpeedPercent = intPref("media3_hold_speed_percent", 0)
+    val media3HoldSpeedPercent = intPref("media3_hold_speed_percent", 200)
     internal val media3AutoDeinterlace = boolPref("media3_auto_deinterlace", false)
     val media3FastSeeking = boolPref("media3_fast_seeking", true)
     val media3SkipUnsupportedFormats = boolPref("media3_skip_unsupported_formats", true)
@@ -188,6 +222,13 @@ object Settings : DataStorePreferences(null) {
     const val MEDIA3_FRAME_GRAB_ON = 1
     const val MEDIA3_FRAME_GRAB_HIDDEN_LONG_PRESS = 2
     const val MEDIA3_FRAME_GRAB_HIDDEN_OFF = 3
+    val media3SmartHistory = intPref("media3_smart_history", 0)
+    const val FRAME_CAPTURE_AUTO = 0
+    const val FRAME_CAPTURE_GRAB = 1
+    const val FRAME_CAPTURE_SCREEN = 2
+    const val FRAME_CAPTURE_SURFACE = 3
+    val media3FrameCaptureMode = intPref("media3_frame_capture_mode", FRAME_CAPTURE_AUTO)
+
     val media3FrameGrab = intPref("media3_frame_grab", MEDIA3_FRAME_GRAB_HIDDEN_LONG_PRESS)
 
     /**
@@ -806,6 +847,7 @@ object Settings : DataStorePreferences(null) {
      * Browse-directory pins are not filtered. Re-tapping History on the bottom
      * nav swaps the two lists when [historyListingMode] is not Omni.
      */
+    val historyPageSize = intPref("history_page_size", 500)
     val historyDefaultFilter = intPref("history_default_filter", HistorySection.defaultMask)
     val historySection = intPref("history_section", 0)
 
@@ -934,6 +976,7 @@ object Settings : DataStorePreferences(null) {
     val imageConversionToneShoulder = intPref("image_conversion_tone_shoulder_v2", 50)
     val imageConversionToneRange = intPref("image_conversion_tone_range", 10000)
     val imageConversionSrgbClamp = boolPref("image_conversion_srgb_clamp", false)
+    val imageConversionJxlXyb = boolPref("image_conversion_jxl_xyb", true)
     val imageConversionJxlJpegTranscoding = boolPref("image_conversion_jxl_jpeg_transcoding", false)
 
     // JXL distance in hundredths: 0 is lossless; lower distances retain more detail.
@@ -1152,8 +1195,12 @@ object Settings : DataStorePreferences(null) {
      */
     val ebookTheme = intPref("pref_ebook_theme_key", 3)
 
-    /** Off = double-tap prev/next gallery (folder mode). Default: off. */
-    val doubleTapToZoom = boolPref("pref_double_tap_to_zoom", false)
+    const val DOUBLE_TAP_OFF = 0
+    const val DOUBLE_TAP_ZOOM = 1
+    const val DOUBLE_TAP_GALLERY = 2
+    const val DOUBLE_TAP_EXIT = 3
+    val readerDoubleTapAction = intPref("reader_double_tap_action", DOUBLE_TAP_GALLERY)
+    val readerFastTap = boolPref("reader_fast_tap", false)
 
     /**
      * Fit-rotate mode: 0=off, 1=CW, 2=CCW ([eu.kanade.tachiyomi.ui.reader.setting.AutoRotateMode]).
@@ -1216,6 +1263,10 @@ object Settings : DataStorePreferences(null) {
     internal val media3PlayerBrightness = intPref("media3_player_brightness", -1)
     internal val media3PlayerVolume = floatPref("media3_player_volume", -1f)
     internal val media3PlayerCrop = boolPref("media3_player_crop", false)
+    internal val media3DisplayColor = intPref("media3_display_color", 0)
+    internal val media3MediaControl = intPref("media3_media_control", 0)
+    internal val media3PlaybackMode = intPref("media3_playback_mode", 0)
+    internal val media3RotateMode = intPref("media3_rotate_mode", 0)
     internal val media3VideoLoopMode = intPref("media3_video_end_mode", 3)
 
     internal fun resetReaderGeneral(isDocument: Boolean, isPdfReader: Boolean) = edit { prefs ->
@@ -1250,7 +1301,8 @@ object Settings : DataStorePreferences(null) {
         prefs.remove(readerHideTopBar)
         prefs.remove(showReaderSeekbar)
         prefs.remove(readerHideFab)
-        prefs.remove(doubleTapToZoom)
+        prefs.remove(readerDoubleTapAction)
+        prefs.remove(readerFastTap)
         prefs.remove(fullscreen)
         prefs.remove(cutoutShort)
         prefs.remove(readerLongTapAction)
@@ -1534,7 +1586,7 @@ object Settings : DataStorePreferences(null) {
     val cutoutShort = boolPref("cutout_short", true)
     val readerGallerySortMode = intPref("reader_gallery_sort_mode", 0)
     val readerGallerySortAscending = boolPref("reader_gallery_sort_ascending", true)
-    val readerTwoFingerDoubleTap = intPref("reader_two_finger_double_tap", TwoFingerDoubleTapAction.OFF.prefValue)
+    val readerTwoFingerDoubleTap = intPref("reader_two_finger_double_tap", TwoFingerDoubleTapAction.FIRST_PAGE.prefValue)
     val keepScreenOnMode = intPref("reader_keep_screen_on_mode", KeepScreenOnMode.MIN_10.prefValue)
     val readerLongTapAction = boolPref("reader_long_tap", true)
     val pageTransition = intPref("reader_page_transition", 0)
@@ -1549,11 +1601,12 @@ object Settings : DataStorePreferences(null) {
     val invertedColors = boolPref("pref_inverted_colors", false)
     val readerWebtoonNav = intPref("reader_navigation_mode_webtoon", 0)
     val readerPagerNav = intPref("reader_navigation_mode_pager", 0)
-    val readerAutoTurnPosition = intPref("reader_auto_turn_position", 0)
-    // Stable values: 0 = unset, 1 = scroll/line, 2 = page. Separate reading kinds.
-    val imageAutoTurnMode = intPref("image_auto_turn_mode", 0)
-    val ebookAutoTurnMode = intPref("ebook_auto_turn_mode", 0)
-    val ebookPageScrollPositions = stringSetPref("ebook_page_scroll_positions", emptySet())
+        val readerAutoTurnPosition = intPref("reader_auto_turn_position", 0)
+        // Stable values: 0 = unset, 1 = scroll/line, 2 = page. Separate reading kinds.
+        val imageAutoTurnMode = intPref("image_auto_turn_mode", 0)
+        val ebookAutoTurnMode = intPref("ebook_auto_turn_mode", 0)
+        val ebookPageScrollPositions = stringSetPref("ebook_page_scroll_positions", emptySet())
+        val doubleTapToZoom = boolPref("pref_double_tap_to_zoom", false)
     val readerPagerNavInverted = intPref("reader_tapping_inverted_2", 0)
     val readerWebtoonNavInverted = intPref("reader_tapping_inverted_webtoon_2", 0)
     val webtoonSidePadding = intPref("webtoon_side_padding", 0)
@@ -1693,6 +1746,11 @@ object Settings : DataStorePreferences(null) {
         edit { pref ->
             if ("CN" == Locale.getDefault().country) {
                 if (showTagTranslations !in pref) pref[showTagTranslations] = true
+            }
+            val legacyZoom = boolPref("pref_double_tap_to_zoom", false)
+            if (legacyZoom in pref) {
+                if (readerDoubleTapAction !in pref && pref[legacyZoom]) pref[readerDoubleTapAction] = DOUBLE_TAP_ZOOM
+                pref.remove(legacyZoom)
             }
             val orientation = pref[orientationMode]
             if (OrientationType.entries.none { it.prefValue == orientation }) {

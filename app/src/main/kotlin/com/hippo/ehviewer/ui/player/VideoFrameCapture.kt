@@ -153,14 +153,27 @@ private data class EncodedVideoFrame(
     val presentationTimeMs: Long,
 )
 
-// FFmpeg posts full-resolution RGBA buffers directly to the SurfaceView. Copy that
-// layer alone, without overlays or a second decoder that may not support this codec.
+// Copy only the video layer. FFmpeg also uses this path at source resolution
+// because a second platform decoder may not support the playing codec.
 @UnstableApi
-private suspend fun copySoftwareFrame(view: SurfaceView, format: Format, positionMs: Long): CapturedVideoFrame? {
-    if (!view.holder.surface.isValid || format.width <= 0 || format.height <= 0) return null
+private suspend fun copySurfaceFrame(view: SurfaceView, format: Format, positionMs: Long, screenCapture: Boolean): CapturedVideoFrame? {
+    if (!view.holder.surface.isValid) return null
     val rotated = format.rotationDegrees == 90 || format.rotationDegrees == 270
-    val width = if (rotated) format.height else format.width
-    val height = if (rotated) format.width else format.height
+    val width = if (screenCapture) {
+        view.width
+    } else if (rotated) {
+        format.height
+    } else {
+        format.width
+    }
+    val height = if (screenCapture) {
+        view.height
+    } else if (rotated) {
+        format.width
+    } else {
+        format.height
+    }
+    if (width <= 0 || height <= 0) return null
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val result = try {
         suspendCancellableCoroutine<Int> { continuation ->
@@ -174,7 +187,7 @@ private suspend fun copySoftwareFrame(view: SurfaceView, format: Format, positio
     }
     if (result == PixelCopy.SUCCESS) return CapturedVideoFrame(bitmap, positionMs)
     bitmap.recycle()
-    Log.w("VideoPlayer", "FFmpeg frame copy failed ($result), trying source extraction")
+    Log.w("VideoPlayer", "Surface frame copy failed ($result), trying source extraction")
     return null
 }
 
@@ -186,12 +199,13 @@ internal suspend fun saveVideoFrame(
     positionMs: Long,
     expectHdr: Boolean,
     videoFormat: Format? = null,
-    softwareSurface: SurfaceView? = null,
+    videoSurface: SurfaceView? = null,
+    screenCapture: Boolean = false,
     onPickerError: suspend (Int) -> Unit,
 ): String? {
     val uri = item.localConfiguration?.uri ?: return null
-    val rendered = if (!expectHdr && softwareSurface != null && videoFormat != null) {
-        copySoftwareFrame(softwareSurface, videoFormat, positionMs)
+    val rendered = if (videoSurface != null && videoFormat != null) {
+        copySurfaceFrame(videoSurface, videoFormat, positionMs, screenCapture)
     } else {
         null
     }
@@ -205,7 +219,7 @@ internal suspend fun saveVideoFrame(
     }
     val directHdr: EncodedVideoFrame?
     val bitmapFrame = networkSource.use { source ->
-        directHdr = if (expectHdr && StillExportTarget.JxlHlg.available) {
+        directHdr = if (rendered == null && expectHdr && StillExportTarget.JxlHlg.available) {
             extractHdrP010ToJxl(context, uri, source, positionMs, videoFormat)
         } else {
             null
@@ -234,10 +248,10 @@ internal suspend fun saveVideoFrame(
     val frame = checkNotNull(bitmapFrame)
     try {
         val hdr = Build.VERSION.SDK_INT >= 34 && frame.bitmap.colorSpace == ColorSpace.get(ColorSpace.Named.BT2020_HLG)
-        check(!expectHdr || hdr) { "HDR frame extraction returned SDR" }
+        check(rendered != null || !expectHdr || hdr) { "HDR frame extraction returned SDR" }
         val target = if (hdr) StillExportTarget.JxlHlg else StillExportTarget.Jpeg
         check(target.available) { "Video frame export target is unavailable" }
-        val filename = buildFrameFilename(name, frame.presentationTimeMs, target.fileExtension())
+        val filename = buildFrameFilename(name, frame.presentationTimeMs, target.fileExtension(), resized = screenCapture && rendered != null)
         val directory = with(context) { BrowseSaveAs.pickConvertDirectory(onPickerError) } ?: return null
         with(context) { awaitPickerReturn() }
         return withIOContext {
@@ -260,11 +274,12 @@ internal suspend fun saveVideoFrame(
     }
 }
 
-private fun buildFrameFilename(name: String, presentationTimeMs: Long, extension: String): String {
+private fun buildFrameFilename(name: String, presentationTimeMs: Long, extension: String, resized: Boolean = false): String {
     val stem = FileUtils.getNameFromFilename(name)?.takeIf { it.isNotBlank() } ?: "video"
     val seconds = presentationTimeMs.coerceAtLeast(0) / 1000
     val timecode = String.format(Locale.ROOT, "%02d-%02d-%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-    return FileUtils.sanitizeFilename("${stem}_frame_$timecode.$extension")
+    val suffix = if (resized) "_resized" else ""
+    return FileUtils.sanitizeFilename("${stem}_frame_$timecode$suffix.$extension")
 }
 
 /**

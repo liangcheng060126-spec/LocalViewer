@@ -3,6 +3,7 @@ package com.hippo.ehviewer.ui.player
 import android.net.Uri
 import androidx.annotation.Keep
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
@@ -20,9 +21,11 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput
 import com.hippo.ehviewer.library.videothumb.AVI_HEADER_BYTES
 import com.hippo.ehviewer.library.videothumb.TsIndex
 import com.hippo.ehviewer.library.videothumb.deferAviIndex
+import com.hippo.ehviewer.library.videothumb.isHigh10Avc
 import java.io.IOException
 import java.nio.ByteBuffer
 
@@ -37,6 +40,30 @@ internal fun hasLegacyVideoHeader(bytes: ByteArray): Boolean {
         0x4f676753, // Ogg
         -> true
         else -> magic ushr 8 == 0x464c56 // FLV
+    }
+}
+
+// DTS-HD MA can temporarily decode as its lower-channel core after a random
+// seek. Start on a core + XLL access unit when available in the TS preroll.
+// Never wait past the target, even if the disc mislabels a core-only track.
+internal class DtsHdSeekSync {
+    private var targetUs = Long.MIN_VALUE
+    private var remaining = 0
+
+    fun seek(timeUs: Long) {
+        targetUs = timeUs
+        remaining = if (timeUs > 0) 128 else 0
+    }
+
+    fun accept(timeUs: Long, packet: ByteArray): Boolean {
+        if (remaining == 0) return true
+        if (timeUs < targetUs && --remaining > 0) {
+            val data = ByteBuffer.wrap(packet)
+            if (packet.size < 8 || data.getInt(0) != 0x7ffe8001) return false
+            if ((4..packet.size - 4).none { data.getInt(it) == 0x41a29547 }) return false
+        }
+        remaining = 0
+        return true
     }
 }
 
@@ -136,6 +163,38 @@ internal fun avchdInitializationData(data: ByteArray): List<ByteArray>? {
     return null
 }
 
+// Android expects one Annex B buffer containing VPS, SPS and PPS, even when
+// the demuxer reports no dimensions until the first video access unit.
+@UnstableApi
+internal fun Format.Builder.configureHevc(data: ByteArray): Boolean {
+    val units = arrayOfNulls<ByteArray>(3)
+    val flags = BooleanArray(3)
+    var start = NalUnitUtil.findNalUnit(data, 0, data.size, flags)
+    while (start + 4 < data.size) {
+        val type = NalUnitUtil.getH265NalUnitType(data, start)
+        if (type < 32) break
+        val next = NalUnitUtil.findNalUnit(data, start + 3, data.size, flags)
+        if (type in 32..34) {
+            var end = next
+            while (end > start + 4 && data[end - 1] == 0.toByte()) end--
+            units[type - 32] = byteArrayOf(0) + data.copyOfRange(start, end)
+        }
+        start = next
+    }
+    val vps = units[0] ?: return false
+    val sps = units[1] ?: return false
+    val pps = units[2] ?: return false
+    val info = try {
+        NalUnitUtil.parseH265SpsNalUnit(sps, 4, sps.size, null)
+    } catch (_: RuntimeException) {
+        return false
+    }
+    setWidth(info.width).setHeight(info.height).setPixelWidthHeightRatio(info.pixelWidthHeightRatio)
+    setInitializationData(listOf(vps + sps + pps))
+    setColorInfo(ColorInfo.Builder().setColorSpace(info.colorSpace).setColorRange(info.colorRange).setColorTransfer(info.colorTransfer).build())
+    return true
+}
+
 /** Sequential packets come from Media3. Only synchronous libavformat index probes need a second range. */
 @Keep
 @UnstableApi
@@ -145,9 +204,16 @@ internal class LegacyVideoExtractor(
     private val softwareAvchd: Boolean = false,
 ) : Extractor {
     private val pendingAvchd = mutableMapOf<Int, Format>()
-    private lateinit var output: ExtractorOutput
+    private lateinit var output: SubtitleTranscodingExtractorOutput
+    private val bitmapTracks = mutableMapOf<Int, BitmapPackets>()
+    private var clipLanguages = emptyMap<Int, String>()
+    private var pgsCount = 0
+    private var dvd: DvdSubtitles? = null
+    private var dvdDurationUs: Long? = null
+    private var dvdHeight = 480
     private val tracks = mutableMapOf<Int, TrackOutput>()
     private val h263Tracks = mutableSetOf<Int>()
+    private val dtsHdTracks = mutableMapOf<Int, DtsHdSeekSync>()
     private val mp3Tracks = mutableSetOf<Int>()
     private var handle = 0L
     private var avchd = false
@@ -172,7 +238,8 @@ internal class LegacyVideoExtractor(
             input.resetPeekPosition()
             input.peekFully(head, 0, head.size)
             input.resetPeekPosition()
-            avchd = TsIndex.isClockedAvchd(head)
+            // Blu-ray PMTs can span multiple packets and use a separate PCR PID.
+            avchd = if (uri.discTitle() != null) TsIndex.detectStride(head) == 192 else TsIndex.isClockedAvchd(head)
             if (avchd) return true
         }
         // The URI can be opaque and the container brand does not identify its codec.
@@ -215,7 +282,14 @@ internal class LegacyVideoExtractor(
     }
 
     override fun init(output: ExtractorOutput) {
-        this.output = output
+        this.output = SubtitleTranscodingExtractorOutput(output, Media3SubtitleParserFactory())
+        val title = uri.discTitle()
+        clipLanguages = title?.languages.orEmpty()
+        dvd = title?.subtitles
+        if (title != null && title.name.endsWith(".vob", true)) {
+            val index = uri.getQueryParameter("span")?.toIntOrNull()
+            dvdDurationUs = (index?.let { title.spans.getOrNull(it)?.durationMs } ?: title.durationMs).takeIf { it > 0 }?.times(1000)
+        }
     }
 
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
@@ -226,7 +300,7 @@ internal class LegacyVideoExtractor(
                 handle = open(if (deferredIndex && seekUs < 0) C.LENGTH_UNSET.toLong() else input.length, info)
                 if (seekUs >= 0) deferredIndex = false
                 if (handle == 0L) throw IOException("No supported video stream")
-                val duration = info[0].takeIf { it > 0 } ?: C.TIME_UNSET
+                val duration = dvdDurationUs ?: info[0].takeIf { it > 0 } ?: C.TIME_UNSET
                 val canSeek = input.length > 0 && duration > 0
                 output.seekMap(object : SeekMap {
                     override fun isSeekable() = canSeek
@@ -235,6 +309,9 @@ internal class LegacyVideoExtractor(
                     // FFmpeg resolves the time against its own index on the loader thread.
                     override fun getSeekPoints(timeUs: Long) = SeekMap.SeekPoints(SeekPoint(timeUs, 0))
                 })
+                dvd?.languages?.forEach { (stream, language) ->
+                    track(0x100 + stream, false, "vobsub", 0, 0, byteArrayOf(), language, 1f)
+                }
                 output.endTracks()
                 info[1]
             } else {
@@ -263,6 +340,9 @@ internal class LegacyVideoExtractor(
     }
 
     override fun seek(position: Long, timeUs: Long) {
+        dtsHdTracks.values.forEach { it.seek(timeUs) }
+        bitmapTracks.values.forEach { it.reset() }
+        output.resetSubtitleParsers()
         seekUs = when {
             handle == 0L && timeUs == 0L -> -1L
             avchd -> (timeUs - TS_PREROLL_US).coerceAtLeast(0)
@@ -295,12 +375,32 @@ internal class LegacyVideoExtractor(
         return checkNotNull(probe).read(data, 0, data.size).also { if (it > 0) probePosition += it }
     }
 
-    private fun track(id: Int, video: Boolean, codec: String, first: Int, second: Int, extra: ByteArray, language: String, aspect: Float) {
+    private fun track(id: Int, video: Boolean, codec: String, first: Int, second: Int, extra: ByteArray, language: String, aspect: Float, pid: Int = -1) {
         if (id in tracks) return // Reopening with the AVI index keeps the same tracks.
-        val format = Format.Builder().setId(id).setLanguage(language.ifEmpty { null })
+        val langCode = language.takeUnless { it.isBlank() || it == "und" } ?: clipLanguages[pid]
+        val format = Format.Builder().setId(id).setLanguage(langCode)
+        if (codec == "pgs" || codec == "vobsub") {
+            val pgs = codec == "pgs"
+            if (pgs) {
+                pgsCount++
+                if (langCode == null) format.setLabel("PGS #$pgsCount")
+                format.setSampleMimeType(MimeTypes.APPLICATION_PGS)
+            } else {
+                val lang = dvd?.languages?.get(id - 0x100).orEmpty().ifEmpty { language }
+                // Standalone VOBs lack the IFO palette. Supply a high contrast fallback.
+                val idx = dvd?.idx ?: "size: 720x$dvdHeight\npalette: " + List(4) { "000000, ffffff, 000000, bbbbbb" }.joinToString(", ")
+                format.setSampleMimeType(MimeTypes.APPLICATION_VOBSUB).setLanguage(lang.ifEmpty { null }).setInitializationData(listOf(idx.toByteArray()))
+            }
+            val text = output.track(id, C.TRACK_TYPE_TEXT)
+            text.format(format.build())
+            bitmapTracks[id] = text.bitmapPackets(pgs)
+            tracks[id] = text
+            return
+        }
         // AVI stores MPEGLAYER3WAVEFORMAT fields here, not MP3 codec initialization data.
         if (extra.isNotEmpty() && codec != "mp3") format.setInitializationData(listOf(extra))
         if (video) {
+            if (second == 576) dvdHeight = 576
             if (avi) format.setContainerMimeType(MimeTypes.VIDEO_AVI)
             if (codec == "h263") h263Tracks.add(id)
             format.setSampleMimeType("video/x-lv-$codec").setWidth(first).setHeight(second).setPixelWidthHeightRatio(aspect)
@@ -309,6 +409,13 @@ internal class LegacyVideoExtractor(
                 "ac3" -> MimeTypes.AUDIO_AC3
                 "eac3" -> MimeTypes.AUDIO_E_AC3
                 "dca" -> MimeTypes.AUDIO_DTS
+                "dtsl", "dtsh" -> {
+                    if (avchd && codec == "dtsl") dtsHdTracks[id] = DtsHdSeekSync()
+                    format.setCodecs(codec)
+                    MimeTypes.AUDIO_DTS_HD
+                }
+                "truehd" -> MimeTypes.AUDIO_TRUEHD
+                "pcm_bluray" -> "audio/x-lv-pcm_bluray"
                 "pcm_mulaw" -> MimeTypes.AUDIO_MLAW
                 "pcm_alaw" -> MimeTypes.AUDIO_ALAW
                 "pcm_s16le" -> {
@@ -327,31 +434,50 @@ internal class LegacyVideoExtractor(
         }
         val track = output.track(id, if (video) C.TRACK_TYPE_VIDEO else C.TRACK_TYPE_AUDIO)
         tracks[id] = track
+        if (video && avchd && codec == "hevc") {
+            format.setSampleMimeType(MimeTypes.VIDEO_H265)
+            if (!format.configureHevc(extra)) {
+                pendingAvchd[id] = format.build()
+                return
+            }
+        }
         if (video && avchd && codec == "h264" && !softwareAvchd) {
             val initialization = avchdInitializationData(extra)
             if (initialization == null) {
                 pendingAvchd[id] = format.build()
                 return
             }
-            if (!allowsAvcFields(initialization)) format.setId("avchd-$id").setSampleMimeType(MimeTypes.VIDEO_H264).setInitializationData(initialization)
+            if (!allowsAvcFields(initialization) && !isHigh10Avc(null, initialization)) format.setId("avchd-$id").setSampleMimeType(MimeTypes.VIDEO_H264).setInitializationData(initialization)
         }
         track.format(format.build())
     }
 
     private fun sample(id: Int, timeUs: Long, key: Boolean, bytes: ByteArray) {
+        bitmapTracks[id]?.let { return it.append(timeUs, bytes) }
         val track = tracks[id] ?: return
         pendingAvchd[id]?.let { fallback ->
             if (!key) return
             pendingAvchd.remove(id)
-            val initialization = avchdInitializationData(bytes)
-            track.format(
-                if (initialization == null || allowsAvcFields(initialization)) fallback else fallback.buildUpon()
-                    .setId("avchd-$id")
-                    .setSampleMimeType(MimeTypes.VIDEO_H264)
-                    .setInitializationData(initialization)
-                    .build(),
-            )
+            if (fallback.sampleMimeType == MimeTypes.VIDEO_H265) {
+                val format = fallback.buildUpon()
+                if (!format.configureHevc(bytes)) throw IOException("Missing HEVC parameter sets")
+                track.format(format.build())
+            } else {
+                val initialization = avchdInitializationData(bytes)
+                track.format(
+                    if (initialization == null || allowsAvcFields(initialization) || isHigh10Avc(null, initialization)) {
+                        fallback
+                    } else {
+                        fallback.buildUpon()
+                            .setId("avchd-$id")
+                            .setSampleMimeType(MimeTypes.VIDEO_H264)
+                            .setInitializationData(initialization)
+                            .build()
+                    },
+                )
+            }
         }
+        if (dtsHdTracks[id]?.accept(timeUs, bytes) == false) return
         val offset = if (id in mp3Tracks) mp3FrameOffset(bytes) else 0
         if (offset < 0) return
         val size = bytes.size - offset

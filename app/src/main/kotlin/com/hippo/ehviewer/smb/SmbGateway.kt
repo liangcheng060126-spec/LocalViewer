@@ -3017,6 +3017,7 @@ object SmbGateway {
         source: SmbSourceEntity,
         password: String,
         relativeDir: String,
+        includeDirectories: Boolean = false,
     ): List<RemoteChild> = withIOContext {
         if (isServerRootSource(source) && relativeDir.isBlank()) return@withIOContext emptyList()
         // Virtual zip-as-dir paths are never real SMB directories.
@@ -3025,7 +3026,7 @@ object SmbGateway {
         withShare(source, password, ShareOp.List, loc.share) { share ->
             listChildren(share, loc.pathInShare)
                 .asSequence()
-                .filterNot { it.isDirectory || isProtectedSystemName(it.name) || it.name.startsWith('.') }
+                .filterNot { (!includeDirectories && it.isDirectory) || isProtectedSystemName(it.name) || it.name.startsWith('.') }
                 .toList()
         }
     }
@@ -3038,24 +3039,9 @@ object SmbGateway {
         source: SmbSourceEntity,
         password: String,
         relativeDir: String,
-    ): Pair<List<String>, List<String>> = withIOContext {
-        if (isServerRootSource(source) && relativeDir.isBlank()) {
-            return@withIOContext emptyList<String>() to emptyList()
-        }
-        if (ZipAsDirListing.splitZipBrowsePath(relativeDir) != null) {
-            return@withIOContext emptyList<String>() to emptyList()
-        }
-        val loc = resolveLocation(source, relativeDir)
-        withShare(source, password, ShareOp.List, loc.share) { share ->
-            val children = listChildren(share, loc.pathInShare)
-            val files = ArrayList<String>()
-            val dirs = ArrayList<String>()
-            for (child in children) {
-                if (isProtectedSystemName(child.name) || child.name.startsWith('.')) continue
-                if (child.isDirectory) dirs += child.name else files += child.name
-            }
-            files.sorted() to dirs.sorted()
-        }
+    ): Pair<List<String>, List<String>> {
+        val (dirs, files) = listChildFiles(source, password, relativeDir, includeDirectories = true).partition { it.isDirectory }
+        return files.map { it.name }.sorted() to dirs.map { it.name }.sorted()
     }
 
     /**
@@ -3504,9 +3490,10 @@ object SmbGateway {
         password: String,
         relativeFilePath: String,
         videoPlayEpoch: Int? = null,
+        onShare: (DiskShare) -> Unit = {},
         block: (file: com.hierynomus.smbj.share.File, size: Long) -> T,
     ): T = withIOContext {
-        openStickyConnection(source, password, relativeFilePath, videoPlayEpoch, block)
+        openStickyConnection(source, password, relativeFilePath, videoPlayEpoch, block, onShare)
     }
 
     /**
@@ -3588,6 +3575,14 @@ object SmbGateway {
         var files = 0
         var lastRead = 0L
         var retirement: Job? = null
+    }
+
+    // Invalidate before waking a failed reader. Another open may already have installed a replacement.
+    internal fun invalidateSticky(share: DiskShare) {
+        val failed = synchronized(reusableStickyLock) {
+            reusableStickies.firstOrNull { it.share === share }?.also { reusableStickies.remove(it) }
+        } ?: return
+        retireReusable(failed, "read-failed")
     }
 
     internal fun noteStickyRead(share: DiskShare) {
@@ -3675,6 +3670,7 @@ object SmbGateway {
         relativeFilePath: String,
         videoPlayEpoch: Int? = null,
         block: (file: com.hierynomus.smbj.share.File, size: Long) -> T,
+        onShare: (DiskShare) -> Unit = {},
     ): T {
         val host = endpointHost(source)
         ensureHostNotCoolingDown(host, source.port)
@@ -3688,6 +3684,7 @@ object SmbGateway {
                 logcat {
                     "SmbGateway: sticky reuse ${reused.key} file=${PrivacyLog.file(path)}"
                 }
+                onShare(reused.share)
                 return withStickyFile(reused.share, path, block)
             } catch (e: Throwable) {
                 // Closing this file (player done, warm-cache trim) must not drop the
@@ -3695,9 +3692,10 @@ object SmbGateway {
                 if (e is CancellationException || isFileHandleAbortError(e) || e is SmbStickyMovedException) {
                     throw e
                 }
-                if (!isShareClosedError(e) && !isTransportError(e)) throw e
+                if (!isSmbReadFailure(e)) throw e
                 logcat { "SmbGateway: sticky reuse failed, reconnect: ${e.message}" }
-                retireReusable(reused, "reuse-fail")
+                invalidateSticky(reused.share)
+                coroutineContext.ensureActive()
                 if (!mayReplaceForeignSticky(source, host, loc.share, videoPlayEpoch)) {
                     throw SmbStickyMovedException()
                 }
@@ -3725,11 +3723,12 @@ object SmbGateway {
             }
         }
         try {
+            onShare(share)
             return withStickyFile(share, path, block)
         } catch (e: Throwable) {
             // A newly installed session can die on its first file too. Never evict
             // the replacement session or siblings on a normal seek/file close.
-            if (e !is CancellationException && !isFileHandleAbortError(e) && isTransportError(e)) {
+            if (isSmbReadFailure(e)) {
                 synchronized(reusableStickyLock) { reusableStickies.firstOrNull { it.share === share } }
                     ?.let { retireReusable(it, "first-file-fail") }
             }
@@ -3812,6 +3811,7 @@ object SmbGateway {
             )
             val dead = ArrayList<ReusableSticky>()
             val previous = synchronized(reusableStickyLock) {
+                if (connection !in stickyConnections) throw java.net.SocketException("SMB route changed during open")
                 val gone = reusableStickies.filter { !stickyStillUp(it) }
                 if (gone.isNotEmpty()) reusableStickies.removeAll(gone.toSet())
                 dead.addAll(gone)
@@ -3911,22 +3911,23 @@ object SmbGateway {
      * on the next demand read.
      */
     fun dropStickySessions(reason: String) {
-        val reused = synchronized(reusableStickyLock) {
-            reusableStickies.toList().also { reusableStickies.clear() }
+        val (reused, connections) = synchronized(reusableStickyLock) {
+            val old = reusableStickies.toList()
+            reusableStickies.clear()
+            val sockets = stickyConnections.toSet()
+            stickyConnections.removeAll(sockets)
+            videoStickies.removeIf { it.connection in sockets }
+            old to sockets
         }
-        val list = stickyConnections.toList()
-        if (list.isEmpty() && reused.isEmpty()) return
-        list.forEach { stickyConnections.remove(it) }
-        videoStickies.clear()
-        logcat { "SmbGateway: drop sticky sessions ($reason) count=${list.size}" }
-        gatewayScope.launch {
-            reused.forEach { sticky ->
-                runCatching { sticky.share.close() }
-                runCatching { sticky.session.close() }
-                runCatching { sticky.client.close() }
-            }
-            list.forEach { conn ->
-                runCatching { conn.close() }
+        if (connections.isEmpty() && reused.isEmpty()) return
+        logcat { "SmbGateway: drop sticky sessions ($reason) count=${connections.size}" }
+        // LOGOFF and TREE_DISCONNECT can wait for the full SMB timeout on a lost route.
+        // Force-disconnect first, then wake outstanding SMB requests on each socket.
+        connections.forEach { connection ->
+            gatewayScope.launch {
+                runCatching { connection.close(true) }
+                runCatching { connection.handleError(java.net.SocketException("SMB route closed: $reason")) }
+                reused.firstOrNull { it.connection === connection }?.let { runCatching { it.client.close() } }
             }
         }
     }
@@ -4559,7 +4560,7 @@ object SmbGateway {
                 if (error is CancellationException || !canReplay()) throw error
                 val closed = isPoolClosedFailure(error)
                 val capacity = isHostCapacityError(error)
-                if (!closed && !capacity && !isSmbReadFailure(error)) throw error
+                if (!closed && !capacity && !canRetrySmbRead(error)) throw error
                 if (isNetworkUnreachable(error) && !pool.hasLiveSession()) {
                     setHostConnected(hostKey(host, source.port), false)
                     noteConnectFailure(host, error)
@@ -4807,13 +4808,11 @@ internal fun planSmbNetworkPathChange(
     hasBrowseWork: Boolean,
     hasStickyWork: Boolean,
 ): SmbNetworkPathPlan {
-    if (debounced) {
-        return SmbNetworkPathPlan(clearCircuits = true, dropSticky = false, dropBrowse = false)
-    }
+    // A second callback may be the new Wi-Fi replacing a short-lived cellular route.
     return SmbNetworkPathPlan(
         clearCircuits = true,
         dropSticky = hasStickyWork,
-        dropBrowse = hasBrowseWork,
+        dropBrowse = hasBrowseWork && !debounced,
     )
 }
 
@@ -4966,12 +4965,16 @@ internal fun isPeerResetError(t: Throwable): Boolean {
 internal fun isSmbReadFailure(error: Throwable): Boolean {
     if (error is CancellationException || error is SmbConnectSuppressedException ||
         isSmbAuthenticationFailure(error) || isHostCapacityError(error)
-    ) return false
+    ) {
+        return false
+    }
     if (generateSequence(error) { it.cause }.any {
             it is java.util.concurrent.TimeoutException || it is java.nio.channels.InterruptedByTimeoutException ||
                 it is java.nio.channels.ClosedChannelException || it.message == "SMB session disconnected"
         }
-    ) return true
+    ) {
+        return true
+    }
     return !isFileHandleAbortError(error) && (isTransportError(error) || isSessionRejectError(error))
 }
 
@@ -4980,7 +4983,7 @@ internal suspend fun <T> retrySmbPage(download: suspend () -> T): T = try {
     download()
 } catch (error: Throwable) {
     coroutineContext.ensureActive()
-    if (!isSmbReadFailure(error)) throw error
+    if (!canRetrySmbRead(error)) throw error
     download()
 }
 
@@ -5118,9 +5121,28 @@ private fun isIgnorableListError(e: SMBApiException): Boolean {
         status == NtStatus.STATUS_OBJECT_NAME_INVALID
 }
 
+// A fresh dial already spent the connect budget. Keep reporting a transport
+// failure to streaming callers, but don't replay the pool or page request.
+private class SmbConnectTimeout(cause: Throwable) : IOException("SMB connection timed out", cause)
+
+internal fun canRetrySmbRead(error: Throwable): Boolean = isSmbReadFailure(error) && generateSequence(error) { it.cause }.none { it is SmbConnectTimeout }
+
+internal fun classifySmbConnectError(error: Exception): Exception {
+    if (error is CancellationException) return error
+    val timedOut = generateSequence<Throwable>(error) { it.cause }.any {
+        it is java.util.concurrent.TimeoutException || it is java.net.SocketTimeoutException ||
+            it is java.nio.channels.InterruptedByTimeoutException
+    }
+    return if (timedOut) SmbConnectTimeout(error) else error
+}
+
 private fun SMBClient.connectSmb(host: String, port: Int): Connection {
     SmbDualStack.prefetch(host)
-    return connect(host, port)
+    return try {
+        connect(host, port)
+    } catch (error: Exception) {
+        throw classifySmbConnectError(error)
+    }
 }
 
 /**

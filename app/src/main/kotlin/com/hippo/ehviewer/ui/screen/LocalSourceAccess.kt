@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lan
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import com.ehviewer.core.database.model.LIBRARY_ROOT_ROLE_FOLDER
 import com.ehviewer.core.database.model.LIBRARY_ROOT_ROLE_LIBRARY
@@ -180,8 +182,10 @@ fun AddMediaSourceDialog(
     onChooseDeviceMusic: () -> Unit,
     onChooseSmb: () -> Unit,
     onChooseWebDav: () -> Unit,
+    onChooseAlist: () -> Unit,
     onChooseFolderMedia: () -> Unit,
     onChooseFolderFiles: () -> Unit,
+    onImportBackup: () -> Unit,
 ) {
     val maxHeight = (LocalConfiguration.current.screenHeightDp - 48).coerceAtLeast(240).dp
     BasicAlertDialog(onDismissRequest = onDismiss) {
@@ -222,6 +226,14 @@ fun AddMediaSourceDialog(
                         },
                     )
                     SourceAccessOption(
+                        icon = ImageVector.vectorResource(com.hippo.ehviewer.R.drawable.ic_openlist),
+                        title = stringResource(R.string.alist_add_storage),
+                        onClick = {
+                            onDismiss()
+                            onChooseAlist()
+                        },
+                    )
+                    SourceAccessOption(
                         icon = Icons.Default.PermMedia,
                         title = stringResource(R.string.add_device_media),
                         summary = stringResource(R.string.source_access_device_media_summary),
@@ -255,6 +267,14 @@ fun AddMediaSourceDialog(
                         onClick = {
                             onDismiss()
                             onChooseFolderFiles()
+                        },
+                    )
+                    SourceAccessOption(
+                        icon = Icons.Default.FileDownload,
+                        title = stringResource(R.string.import_backup),
+                        onClick = {
+                            onDismiss()
+                            onImportBackup()
                         },
                     )
                 }
