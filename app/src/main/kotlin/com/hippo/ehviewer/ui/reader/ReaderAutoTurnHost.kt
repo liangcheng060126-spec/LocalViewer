@@ -172,7 +172,9 @@ internal fun ReaderAutoTurnHost(
     BoxWithConstraints(
         modifier
             .pointerInput(active) {
-                detectTapGestures(onDoubleTap = { if (active) active = false })
+                // An idle parent's double-tap detector can consume rapid page taps.
+                // Only install the fallback stop gesture while playback is active.
+                if (active) detectTapGestures(onDoubleTap = { active = false })
             }
             .pointerInput(documentKey, horizontalThreshold, enabled) {
             if (!enabled) return@pointerInput
