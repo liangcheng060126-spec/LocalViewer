@@ -1,6 +1,8 @@
 package tachiyomi.data.release
 
 import com.hippo.ehviewer.util.AppConfig
+import com.hippo.ehviewer.BuildConfig
+import com.hippo.ehviewer.updater.matchesCustomReleaseAsset
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -17,7 +19,10 @@ data class GithubRelease(
     fun getDownloadLink(): String {
         // Match installed build: default vs easytier, and device ABI.
         // Do not fall back to a random APK (would install the wrong channel).
-        val asset = assets.find { AppConfig.matchVariant(it.name) }
+        val asset = assets.find {
+            AppConfig.matchVariant(it.name) &&
+                (BuildConfig.BUILD_TYPE != "localRelease" || matchesCustomReleaseAsset(it.name, AppConfig.abi, version))
+        }
             ?: error(
                 "No matching APK for channel=${AppConfig.releaseChannel} abi=${AppConfig.abi}. " +
                     "Assets: ${assets.joinToString { it.name }}",

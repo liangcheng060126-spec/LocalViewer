@@ -83,11 +83,11 @@ android {
 
     defaultConfig {
         applicationId = "moe.tarsin.localviewer"
-        versionCode = 53
+        versionCode = 54
         versionName = if (snapshot) {
-            "1.14.25.1-SNAPSHOT"
+            "1.14.25.2-SNAPSHOT"
         } else {
-            "1.14.25.1"
+            "1.14.25.2"
         }
         buildConfigField("boolean", "SNAPSHOT", "$snapshot")
         buildConfigField("boolean", "JXL_ENCODER_ENABLED", "$jxlEncoderEnabled")

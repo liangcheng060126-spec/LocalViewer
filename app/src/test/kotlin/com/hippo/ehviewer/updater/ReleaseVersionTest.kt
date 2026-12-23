@@ -28,4 +28,10 @@ class ReleaseVersionTest {
         assertFalse(matchesCustomReleaseAsset("LocalViewer-1.14.19.1-arm64-v8a.apk", "x86_64"))
         assertFalse(matchesCustomReleaseAsset("LocalViewer-1.14.19.1-arm64-v8a.zip", "arm64-v8a"))
     }
+    @Test fun customAssetMustBelongToTheAnnouncedRelease() {
+        assertTrue(matchesCustomReleaseAsset("LocalViewer-1.14.25.2-arm64-v8a.apk", "arm64-v8a", "v1.14.25.2"))
+        assertFalse(matchesCustomReleaseAsset("LocalViewer-1.14.25.1-arm64-v8a.apk", "arm64-v8a", "1.14.25.2"))
+        assertFalse(matchesCustomReleaseAsset("LocalViewer-1.14.25.2-default-arm64-v8a.apk", "arm64-v8a", "1.14.25.2"))
+        assertFalse(matchesCustomReleaseAsset("LocalViewer-1.14.25.2-arm64-v8a.apk", "arm64-v8a", "1.14.25.2-SNAPSHOT"))
+    }
 }

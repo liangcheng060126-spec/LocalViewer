@@ -1,10 +1,10 @@
 # LocalViewer 阅读增强版
 
-[**下载 Android 安装包**](https://github.com/liangcheng060126-spec/LocalViewer/releases/download/1.14.25.1/LocalViewer-1.14.25.1-arm64-v8a.apk) · [版本更新与源码](https://github.com/liangcheng060126-spec/LocalViewer/releases) · [上游项目](https://github.com/zmz125000/LocalViewer)
+[**下载已发布安装包**](https://github.com/liangcheng060126-spec/LocalViewer/releases) · [版本更新与源码](https://github.com/liangcheng060126-spec/LocalViewer/releases) · [上游项目](https://github.com/zmz125000/LocalViewer)
 
 在手机上看漫画、读 TXT 和 PDF。轻点翻页区就能翻页，长按让书页自动前进。图片和小说分别记住阅读方式，切换书籍时不用重新调。
 
-**开发版本 1.14.25.1（尚未发布）** · Android 12 及以上 · ARM64 · 基于 [LocalViewer 1.14.25](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.25) 的社区分支。
+**开发版本 1.14.25.2（尚未发布）** · Android 12 及以上 · ARM64 · 基于 [LocalViewer 1.14.25](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.25) 的社区分支。
 
 ## 上手试试
 
@@ -33,6 +33,8 @@
 1.14.25.1 合入官方 1.14.18–1.14.25 的 161 个提交，固定基线 `aa36b1dd8f7c3255e4d4e0802522a24b6f273dc5`：历史文件类型筛选、音乐/视频播放器增强、Media3 章节与光盘媒体、备份恢复、外部打开与分享隐私控制，以及上游修复。阅读菜单重置沿用上游的局部范围，不清除图片/小说各自的连翻模式记忆。全局重置仍按用户确认恢复全部默认值。
 
 此处提供 default 版，内置 AList、OpenList 或 EasyTier 的版本由上游单独分发。
+
+1.14.25.2 额外同步上游 `4cb786ab` 的网络播放重试（最长三分钟），恢复未设置双击动作时的即时翻页默认值，并要求更新 APK 的文件名版本与发布 tag 一致。原生库仍对应 1.14.25；需要新 JNI 接口的未发布 HDR 更新尚未合入。详见 `RELEASE-1.14.25.2.md`。
 
 ## 安装和更新
 

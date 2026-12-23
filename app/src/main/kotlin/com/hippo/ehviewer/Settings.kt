@@ -1199,7 +1199,8 @@ object Settings : DataStorePreferences(null) {
     const val DOUBLE_TAP_ZOOM = 1
     const val DOUBLE_TAP_GALLERY = 2
     const val DOUBLE_TAP_EXIT = 3
-    val readerDoubleTapAction = intPref("reader_double_tap_action", DOUBLE_TAP_GALLERY)
+    // Preserve the custom reader's immediate taps unless the user chooses a double-tap action.
+    val readerDoubleTapAction = intPref("reader_double_tap_action", DOUBLE_TAP_OFF)
     val readerFastTap = boolPref("reader_fast_tap", false)
 
     /**

@@ -21,6 +21,9 @@ internal fun isNewerRelease(candidate: String, installed: String): Boolean {
 }
 
 /** Public custom release assets omit the upstream channel token. */
-internal fun matchesCustomReleaseAsset(name: String, abi: String): Boolean =
-    Regex("LocalViewer-[0-9]+(?:\\.[0-9]+){3}-${Regex.escape(abi)}\\.apk", RegexOption.IGNORE_CASE)
-        .matches(name)
+internal fun matchesCustomReleaseAsset(name: String, abi: String, version: String? = null): Boolean {
+    val match = Regex("LocalViewer-([0-9]+(?:\\.[0-9]+){3})-${Regex.escape(abi)}\\.apk", RegexOption.IGNORE_CASE)
+        .matchEntire(name) ?: return false
+    val tag = version?.trim()?.removePrefix("v")?.removePrefix("V")
+    return tag == null || match.groupValues[1] == tag
+}
