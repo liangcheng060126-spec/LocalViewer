@@ -68,6 +68,7 @@ import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import me.saket.telephoto.zoomable.ZoomableState
 
 internal val LocalReaderAutoTurnActive = staticCompositionLocalOf { false }
+internal val LocalReaderAutoTurnOwnsHold = staticCompositionLocalOf { false }
 
 internal object ReaderAutoTurnNoopDoubleTap : DoubleClickToZoomListener {
     override suspend fun onDoubleClick(state: ZoomableState, centroid: Offset) = Unit
@@ -263,7 +264,10 @@ internal fun ReaderAutoTurnHost(
             }
         },
     ) {
-        CompositionLocalProvider(LocalReaderAutoTurnActive provides active) {
+        CompositionLocalProvider(
+            LocalReaderAutoTurnActive provides active,
+            LocalReaderAutoTurnOwnsHold provides enabled,
+        ) {
             content()
         }
         if (active) {

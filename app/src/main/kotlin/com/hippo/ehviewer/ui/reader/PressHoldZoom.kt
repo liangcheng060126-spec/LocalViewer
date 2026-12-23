@@ -137,6 +137,7 @@ fun rememberPressHoldZoom(
     val prefValue by Settings.pressHoldZoom.collectAsState()
     val toggle by Settings.pressHoldZoomToggle.collectAsState()
     val longTapMenuEnabled by Settings.readerLongTapAction.collectAsState()
+    val autoTurnOwnsHold = LocalReaderAutoTurnOwnsHold.current
     val factor = if (allowHoldZoom) pressHoldZoomFactor(prefValue) else 0f
     val currentFactor by rememberUpdatedState(factor)
     val currentToggle by rememberUpdatedState(toggle)
@@ -152,7 +153,9 @@ fun rememberPressHoldZoom(
     // When press-and-hold zoom is enabled, it runs at half the standard timeout via [releaseModifier].
     // When both press-and-hold zoom and the long-tap menu are off, leave onLongClick null so
     // single-tap detectors don't wait for a long-press trigger.
-    val onLongClick: ((Offset) -> Unit)? = if (enabled || !longTapMenuEnabled) null else onFallbackLongClick
+    // The parent owns this hold and exposes page actions on its rail. Opening the
+    // fallback menu too would cover playback and swallow its stop gestures.
+    val onLongClick: ((Offset) -> Unit)? = if (enabled || !longTapMenuEnabled || autoTurnOwnsHold) null else onFallbackLongClick
     val gestureModifier = if (enabled) {
         Modifier.pointerInput(controller) {
             awaitEachGesture {
