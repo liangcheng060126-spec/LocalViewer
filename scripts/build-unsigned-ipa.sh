@@ -7,9 +7,8 @@ out="$root/build/ios-artifacts"
 xcodebuild -version
 xcrun swift --version
 xcrun --sdk iphoneos --show-sdk-version
-major="$(xcodebuild -version | awk '/^Xcode / {print int($2)}')"
-[[ "$major" =~ ^[0-9]+$ ]]
-(( major >= 16 ))
+xcode_version="$(xcodebuild -version | awk '/^Xcode / {print $2}')"
+test "$xcode_version" = 16.4
 python3 scripts/verify-ios.py
 plutil -lint Config/Info.plist Resources/PrivacyInfo.xcprivacy
 plutil -lint Resources/en.lproj/Localizable.strings Resources/zh-Hans.lproj/Localizable.strings

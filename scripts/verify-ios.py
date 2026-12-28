@@ -16,6 +16,7 @@ import sys
 import zipfile
 import io
 import zlib
+import bisect
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = 0
@@ -173,18 +174,178 @@ def check_swift(path):
     require('URLSession' not in clean and 'NWConnection' not in clean and 'WKWebView' not in clean, path.name + ': Stage 0/1 network code')
     if path.parent.name == 'Core':
         require(not re.search(r'import\s+(UIKit|SwiftUI|PDFKit|ImageIO|CoreText|Combine)\b', clean), path.name + ': UI framework in core')
+    if re.search(r'class\s+\w+\s*:\s*(?:UIKit\.)?UIGestureRecognizer\b', clean):
+        require(re.search(r'^import UIKit\.UIGestureRecognizerSubclass\s*$', clean, re.M), path.name + ': missing recognizer subclass module')
     return source, clean
+
+
+def swift_body(source, signature):
+    clean = stripped_swift(source)
+    start = clean.index(signature)
+    start = clean.index('{', start)
+    depth = 1
+    end = start + 1
+    while depth:
+        if clean[end] == '{': depth += 1
+        elif clean[end] == '}': depth -= 1
+        end += 1
+    return clean[start+1:end-1]
+
+
+def audit_regressions():
+    decoder = text('Core/TextDecoder.swift')
+    for marker in ['dominant > minority', 'dominant >= minority * 2', 'pairs / 32', '(pairs + 2) / 3', 'utf8 == nil', 'score(text) > -1']:
+        require(marker in decoder, 'UTF-16 heuristic source guard: ' + marker)
+
+    def quality(value):
+        score = 0
+        for char in value:
+            code = ord(char)
+            if 0x4e00 <= code <= 0x9fff: score += 1
+            elif 0x3000 <= code <= 0x303f or 0xff00 <= code <= 0xffef: score += 1.2
+            elif 0xe000 <= code <= 0xf8ff or code == 0xfffd: score -= 10
+            elif code <= 8 or 14 <= code <= 31 or 127 <= code <= 159: score -= 20
+        return score / max(1, len(value))
+
+    def detect(data):
+        try: utf8 = data.decode('utf-8')
+        except UnicodeDecodeError: utf8 = None
+        sample = data[:65536]
+        if len(sample) >= 4 and len(data) % 2 == 0:
+            pairs = len(sample) // 2
+            even = sample[0:pairs*2:2].count(0)
+            odd = sample[1:pairs*2:2].count(0)
+            dominant, minority = max(even, odd), min(even, odd)
+            minimum = max(1, pairs // 32) if utf8 is None else max(1, (pairs + 2) // 3)
+            if dominant >= minimum and dominant > minority and dominant >= minority * 2:
+                encoding = 'utf-16-le' if odd > even else 'utf-16-be'
+                try: value = data.decode(encoding)
+                except UnicodeDecodeError: pass
+                else:
+                    if quality(value) > -1: return value, encoding
+        return utf8, 'utf-8' if utf8 is not None else None
+
+    for value in ['第一章 中文測試\n正文。', 'ASCII text\nline two', '第一章 😀\n正文。 EOF']:
+        for encoding in ['utf-16-le', 'utf-16-be']:
+            require(detect(value.encode(encoding)) == (value, encoding), 'No-BOM UTF-16 sample ' + encoding)
+    for value in ['hello\0world!', '\0hello world', 'A\0B!CDEF', '中文\0正文', 'plain UTF-8', '\0\0\0\0']:
+        require(detect(value.encode('utf-8')) == (value, 'utf-8'), 'Sparse/control NUL UTF-8 regression')
+    require(detect(b'\0\x01\0\x02')[1] != 'utf-16-be', 'Binary control bytes are not UTF-16 text')
+    tests = text('Tests/ReaderCoreTests/DocumentTests.swift')
+    require('TextDecoder.decode(text.data(using: .utf16LittleEndian)!).text, text' in tests, 'Original failing UTF-16LE test retained')
+    for name in ['testNoBOMUTF16BothByteOrders', 'testSparseNULUTF8IsNotUTF16', 'testTextNavigationUnicodeBoundariesAndBinarySearch', 'testTextParsingCancellationAndLargeLines']:
+        require('func ' + name in tests, 'Missing document regression ' + name)
+
+    session = text('App/Reader/ReaderSession.swift')
+    select = swift_body(session, 'func selectLayout(')
+    reload = swift_body(session, 'func reload(')
+    require('guard ready, layout != mode else' in select and 'loadGeneration' not in select, 'Layout cannot invalidate an in-flight document load')
+    require('token == self.loadGeneration' in reload and 'loadGeneration += 1' in reload, 'Independent document load token')
+    require(session.count('let operation = operation, !operation.isCancelled') == 2, 'Load/render callbacks retain their operation until main-thread delivery')
+    require('self.charset = attemptedCharset' in reload and 'self.requestedCharset = self.charset' in reload, 'Commit charset only after successful load and roll back requested charset')
+    persist = swift_body(session, 'func persist(')
+    require('successfulSnapshot' in persist and 'charset: snapshot.charset' in persist, 'Persistence uses last successful charset/progress snapshot')
+    screen = text('App/Reader/ReaderScreen.swift')
+    require('session.reload(charset: .automatic)' in screen and '.disabled(!session.ready)' in screen, 'Encoding recovery action and loading layout menu guard')
+    require('session.charset = value' not in screen, 'Picker must not persist attempted encoding')
+    prepare = swift_body(session, 'func prepareTextScroll(')
+    require('!continuous || horizontal' in prepare and 'layout = .continuousVertical' in prepare and 'invalidateCanvas()' in prepare, 'TXT by-line forces vertical and invalidates restoration readiness')
+    driver = text('App/Reader/AutoTurnDriver.swift')
+    require('ready: session.ready && session.canvasReady' in driver, 'Autoplay waits for anchor restoration')
+    require('link.invalidate(); return' in driver and 'session.currentRenderFailed' in driver, 'DisplayLink lifecycle and failed-page stop')
+
+    gestures = text('App/Reader/ReaderGestures.swift')
+    require('Timer.scheduledTimer' not in gestures and 'RunLoop.main.add(next, forMode: .common)' in gestures and '#selector(holdTimerFired(_:))' in gestures, 'Hold timer uses common modes and selector')
+    require('case .possible: state = .failed' in gestures and 'case .began, .changed: state = .cancelled' in gestures, 'Legal recognizer cancellation transitions')
+    require('interactionActive = false; onCancel?(false)' in gestures, 'Competition reset notifies cancellation exactly once')
+    require('private let edge = ContentsEdgeRecognizer()' in gestures and 'func gestureRecognizerShouldBegin' not in gestures, 'Edge threshold remains possible until decisive movement')
+    require('pan.require(toFail: edge)' in gestures and 'controller.scrollRecognizer.require(toFail: edge)' in gestures, 'Both inner and outer pan defer to contents edge')
+    for marker in ['ReaderRules.edgeWidth', 'ReaderRules.edgeHeight', 'ReaderRules.touchSlop', 'session.zoomTargetAction?(point)']:
+        require(marker in gestures, 'Shared gesture/target guard ' + marker)
+
+    canvas = text('App/Reader/ReaderCanvas.swift')
+    require('view.isMultipleTouchEnabled = true' in canvas, 'Canvas observes second fingers')
+    require('collection.indexPathForItem(at: local)' in canvas and 'private weak var zoomCell' in canvas and 'cell.binding == zoomBinding' in canvas, 'Touch-hit zoom target with reuse identity')
+    require('gestures?.coordinate(cell.zoom.panGestureRecognizer)' in canvas, 'Every reused zoom pan receives edge dependency')
+    jump = swift_body(canvas, 'func jump(')
+    require('session.continuous ? ReaderRules.clamp(fraction, 0, 1) : 0' in jump, 'Paged jump resets fractional progress')
+    require('CGFloat(fraction)' not in jump and 'fraction: restoredFraction' in jump, 'All jump coordinates and persisted fractions are normalized')
+    require('if jump(session.page' in canvas and 'session.restoredCanvas(generation:' in canvas, 'Restoration readiness follows a successful anchor jump')
+    require('driver.stop(); session.restoringCanvas()' in swift_body(canvas, 'func detach('), 'Detach stops playback and restores idle timer')
+    require('Result<UIImage, Error>' in session and 'try? source.render' not in session, 'Render errors are explicit Results')
+    require('case .failure:' in canvas and 'failures[position].isHidden = false' in canvas and 'self.collection.reloadItems(at: [index])' in canvas, 'Render failure placeholder and bound-cell retry')
+    for locale in ['en', 'zh-Hans']:
+        require({'error_render', 'charset_auto_retry'} <= strings('Resources/' + locale + '.lproj/Localizable.strings').keys(), 'Localized recovery actions ' + locale)
+
+    paginator = text('App/Reader/TextPaginator.swift')
+    navigation = text('Core/TextNavigation.swift')
+    source = text('App/Reader/TextPageSource.swift')
+    require('TextNavigation.pageLength(' in paginator and 'rangeOfComposedCharacterSequence' in navigation, 'Composed-cluster fallback')
+    require('guard visible.length > 0 else' in paginator and 'throw DocumentError.unavailable' in paginator, 'Impossible CoreText layout fails explicitly instead of blank pages')
+    require('let formFeeds = try TextNavigation.formFeeds' in paginator and 'var separator = 0' in paginator and 'ns.range(of:' not in paginator, 'Form-feed scan is outside pagination loop')
+    require('attributedSubstring' not in paginator and 'private let framesetter: CTFramesetter' in source, 'One shared CoreText document instead of all attributed page copies')
+    require('TextNavigation.page(for:' in source and 'pages.lastIndex(where:' not in source, 'Binary chapter/page mapping')
+    require('components(separatedBy:' not in text('Core/ChapterParser.swift'), 'Chapter parser streams bounded line ranges')
+    for name in ['Core/ChapterParser.swift', 'Core/TextNavigation.swift', 'App/Reader/TextPaginator.swift', 'App/Reader/TextPageSource.swift']:
+        require('if isCancelled() { throw CancellationError() }' in text(name), 'Cancellable text work ' + name)
+    # Independent search reference checks duplicate offsets and all boundaries.
+    for starts in [[], [0], [0, 4, 4, 10], list(range(0, 500000, 10))]:
+        for offset in [-1, 0, 4, 5, 10, 499999, 10**12]:
+            low, high = 0, len(starts)
+            while low < high:
+                mid = low + (high-low)//2
+                if starts[mid] <= offset: low = mid + 1
+                else: high = mid
+            require(max(0, low-1) == max(0, bisect.bisect_right(starts, offset)-1), 'UTF-16 offset binary-search model')
+
+    zip_source = text('Core/ZIPReader.swift')
+    pointer = zip_source.split('stream.src_ptr = input; stream.src_size = count', 1)[1]
+    require(re.match(r'\s*defer\s*\{\s*stream.src_ptr = UnsafePointer\(output\)\s*stream.src_size = 0\s*\}', pointer), 'Input pointer resets before withUnsafeBytes exits, including errors')
+    require('if readCount < entry.compressedSize { break }' in pointer and 'if stream.dst_size > 0 { throw DocumentError.corrupt }' in pointer, 'Intermediate input exhaustion refills; final partial output must END')
+    require('produced > 0 || stream.src_size < before' in pointer and 'guard stream.src_size == 0, readCount == entry.compressedSize' in pointer, 'Deflate no-progress and exact END checks retained')
+    require('validateDescriptor(ordered[i]' in zip_source and 'bound: bound' in zip_source, 'Descriptor fields constrained to next local record boundary')
+    archive_tests = text('Tests/ReaderCoreTests/ArchiveTests.swift')
+    for encoded in re.findall(r'\(\d[\d_]*, "([A-Za-z0-9+/=]+)"\)', archive_tests):
+        payload = base64.b64decode(encoded, validate=True)
+        decoded = zlib.decompress(payload, -15)
+        require(len(decoded) in [65536, 131072] and decoded == b'x' * len(decoded), 'Independent final full-output Deflate fixture')
+    for count in [0, 65535, 65536, 131072, 196613]:
+        plain = bytes(((i * 31) ^ (i >> 8)) & 255 for i in range(count))
+        payload, offset = bytearray(), 0
+        while True:
+            n = min(65535, count - offset)
+            payload.extend(struct.pack('<BHH', int(offset + n == count), n, n ^ 65535))
+            payload.extend(plain[offset:offset+n]); offset += n
+            if offset == count: break
+        require(zlib.decompress(payload, -15) == plain, 'RFC1951 multichunk boundary fixture ' + str(count))
+        stream = zlib.decompressobj(-15)
+        output = b''.join(stream.decompress(payload[i:i+65536]) for i in range(0, len(payload), 65536))
+        require(stream.eof and output == plain, 'Independent chunked Deflate reference ' + str(count))
+
+    journal = text('Core/LibraryJournal.swift')
+    store = text('App/Library/LibraryStore.swift')
+    index = text('Core/LibraryModels.swift')
+    require('ids.insert(value.id).inserted' in index and 'book.progress.realPage = min(max(0,' in index, 'Duplicate IDs and overflow-safe progress normalization')
+    recover = swift_body(journal, 'func recoverPending(')
+    require(recover.index('let operation = try validated(') < recover.index('try apply(') < recover.index('try writeIndex(') < recover.index('try FileManager.default.removeItem('), 'Validate journal before mutation; clear only after durable indexes')
+    saving = swift_body(journal, 'func saveProgress(')
+    require(saving.index('recoverPending(root: root)') < saving.index('next.firstIndex') < saving.index('try writeIndex('), 'Recover pending transaction before deriving progress snapshot')
+    actor_save = swift_body(store, 'func saveProgress(')
+    require(actor_save.index('try recoverPending()') < actor_save.index('LibraryJournal.saveProgress('), 'Actor commits recovered memory before any later progress failure')
+    require('LibraryIndex.validated(' in store and 'Dictionary(uniqueKeysWithValues:' not in store, 'Validate startup index before recovery/index dictionary')
+    require('testFailedRecoveryBlocksProgressAndRetainsJournal' in text('Tests/ReaderCoreTests/LibraryIndexTests.swift'), 'Filesystem fault-injection regression registered')
+    print('PASS second-audit P0/P1 source gates and independent UTF-16 / offset / Deflate fixture models (not Swift execution)')
 
 
 def main():
     required = ['README.md', 'LICENSE', 'NOTICE', '.gitattributes', '.gitignore', 'project.yml', 'Package.swift', 'codemagic.yaml', '.github/workflows/ios-unsigned-ipa.yml', 'Config/Info.plist', 'Resources/PrivacyInfo.xcprivacy']
     groups = {
-        'Core': 'ReaderRules AutoTurnMachine SpreadLayout LibraryModels ChapterParser TextDecoder ComicInfoParser ZIPReader DiagnosticReport ProbeFixtures',
+        'Core': 'ReaderRules AutoTurnMachine SpreadLayout LibraryModels LibraryJournal TextNavigation ChapterParser TextDecoder ComicInfoParser ZIPReader DiagnosticReport ProbeFixtures',
         'App': 'LocalViewerReaderApp AppModel',
         'App/Library': 'LibraryStore DocumentPicker LibraryView TrashView ThumbnailService',
         'App/Reader': 'ReaderScreen ReaderSession ReaderCanvas ReaderGestures AutoTurnDriver SpeedPanel ImagePageSource PDFPageSource TextPageSource TextPaginator ContentsView',
         'App/Settings': 'ReaderPreferences SettingsView DiagnosticsService DiagnosticsView',
-        'Tests/ReaderCoreTests': 'ReaderRulesTests GestureTests DocumentTests ArchiveTests PrivacyTests'
+        'Tests/ReaderCoreTests': 'ReaderRulesTests GestureTests DocumentTests ArchiveTests PrivacyTests LibraryIndexTests'
     }
     required += [f'{folder}/{name}.swift' for folder, names in groups.items() for name in names.split()]
     for name in required: require((ROOT / name).is_file(), 'Missing ' + name)
@@ -209,6 +370,9 @@ def main():
     require(actions['on']['push']['branches'] == ['ios-custom'] and 'workflow_dispatch' in actions['on'], 'Workflow triggers')
     require(actions['jobs']['ipa']['runs-on'] == 'macos-15', 'GitHub runner')
     require(parsed['codemagic.yaml']['workflows']['ios-unsigned-ipa']['environment']['xcode'] == '16.4', 'Codemagic Xcode')
+    trigger = parsed['codemagic.yaml']['workflows']['ios-unsigned-ipa']['triggering']
+    require(trigger['events'] == ['push'] and trigger['branch_patterns'][0]['pattern'] == 'ios-custom', 'Codemagic explicit orphan branch push trigger')
+    require('Using runner default Xcode' not in text('.github/workflows/ios-unsigned-ipa.yml') and 'exit 1' in text('.github/workflows/ios-unsigned-ipa.yml'), 'Missing Xcode 16.4 fails explicitly')
     print('PASS YAML syntax, target ownership, iOS16 / Swift5 settings and dual-cloud triggers')
 
     for name in ['Config/Info.plist', 'Resources/PrivacyInfo.xcprivacy']:
@@ -258,6 +422,7 @@ def main():
     require('compression_stream_process' in all_source and 'COMPRESSION_STATUS_END' in all_source and 'COMPRESSION_STREAM_FINALIZE' in all_source, 'Bounded deflate end check')
     require('externalEntityResolvingPolicy = .never' in all_source and '<!DOCTYPE' in all_source, 'XML external entity boundary')
     print(f'PASS {len(swift_files)} Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards')
+    audit_regressions()
 
     report = text('Core/DiagnosticReport.swift')
     expected = {'schema_version','app_version','build','rules_version','build_channel','device_class','system_version','is_physical_device','probes'}
@@ -281,6 +446,7 @@ def main():
     require(project['options']['minimumXcodeGenVersion'] == '2.44.1', 'Generator version consistency')
     for marker in ['CODE_SIGNING_ALLOWED=NO','CODE_SIGNING_REQUIRED=NO','CODE_SIGN_IDENTITY=""','ARCHS=arm64','DTPlatformName','vtool -show-build','IOS','Payload','unzip -tq','SHA256SUMS.txt','swift test','bash scripts/install-xcodegen.sh']:
         require(marker in build, 'Build guard ' + marker)
+    require('test "$xcode_version" = 16.4' in build, 'Shared build strictly enforces Xcode 16.4')
     for name in ['codemagic.yaml','.github/workflows/ios-unsigned-ipa.yml']: require('bash scripts/build-unsigned-ipa.sh' in text(name), 'Shared build script')
     for path in (ROOT / 'scripts').glob('*.sh'):
         raw = path.read_bytes(); require(b'\r' not in raw and not raw.startswith(b'\xef\xbb\xbf'), path.name + ': LF/UTF8')

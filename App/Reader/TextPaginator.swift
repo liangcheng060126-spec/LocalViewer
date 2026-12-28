@@ -4,12 +4,11 @@ import CoreText
 
 struct TextPage {
     let range: NSRange
-    let attributed: NSAttributedString
     let anchors: [TextLineAnchor]
 }
 struct TextLineAnchor { let offset: Int; let fraction: Double }
 enum TextPaginator {
-    static func paginate(text: String, size: CGSize, font: Int, line: Int) throws -> (pages: [TextPage], lineHeight: CGFloat) {
+    static func paginate(text: String, size: CGSize, font: Int, line: Int, isCancelled: () -> Bool = { false }) throws -> (pages: [TextPage], lineHeight: CGFloat, framesetter: CTFramesetter) {
         let metrics = ReaderRules.textMetrics(slider: font, width: Double(size.width), linePercent: line)
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = CGFloat(metrics.line); paragraph.maximumLineHeight = CGFloat(metrics.line)
@@ -20,14 +19,20 @@ enum TextPaginator {
         let path = CGPath(rect: rect, transform: nil)
         var offset = 0; var pages: [TextPage] = []
         let ns = text as NSString
+        let formFeeds = try TextNavigation.formFeeds(in: ns, isCancelled: isCancelled)
+        var separator = 0
         while offset < full.length {
-            let remaining = NSRange(location: offset, length: full.length - offset)
-            let ff = ns.range(of: "\u{000C}", options: [], range: remaining)
-            if ff.location == offset { offset += 1; continue }
-            let available = ff.location == NSNotFound ? remaining.length : ff.location - offset
+            if isCancelled() { throw CancellationError() }
+            while separator < formFeeds.count && formFeeds[separator] < offset { separator += 1 }
+            let next = separator < formFeeds.count ? formFeeds[separator] : full.length
+            if next == offset { offset += 1; separator += 1; continue }
+            let available = next - offset
             let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: offset, length: available), path, nil)
             let visible = CTFrameGetVisibleStringRange(frame)
-            let count = min(available, max(1, visible.length))
+            let count = try TextNavigation.pageLength(in: ns, offset: offset, available: available, visible: visible.length)
+            // Do not manufacture a blank page when CoreText cannot place even
+            // the first complete cluster. Surface a recoverable load error.
+            guard visible.length > 0 else { throw DocumentError.unavailable }
             let range = NSRange(location: offset, length: count)
             let lines = CTFrameGetLines(frame) as! [CTLine]
             var origins = [CGPoint](repeating: .zero, count: lines.count)
@@ -37,11 +42,11 @@ enum TextPaginator {
             let anchors = lines.enumerated().map { index, item in
                 TextLineAnchor(offset: CTLineGetStringRange(item).location, fraction: Double(max(0, rect.height - origins[index].y + 24) / max(1, size.height)))
             }
-            pages.append(TextPage(range: range, attributed: full.attributedSubstring(from: range), anchors: anchors))
+            pages.append(TextPage(range: range, anchors: anchors.filter { $0.offset < NSMaxRange(range) }))
             guard pages.count <= 50_000 else { throw DocumentError.tooLarge }
             offset += count
         }
-        if pages.isEmpty { pages.append(TextPage(range: NSRange(location: 0, length: 0), attributed: NSAttributedString(string: ""), anchors: [])) }
-        return (pages, CGFloat(metrics.line))
+        guard !pages.isEmpty else { throw DocumentError.empty }
+        return (pages, CGFloat(metrics.line), framesetter)
     }
 }

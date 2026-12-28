@@ -21,12 +21,15 @@ import UIKit
     private var visibleSpread = SpreadLayout(pageCount: 0, dual: false, cover: false, rtl: false)
     private var pendingRestore = false
     private var zoomOrigin = CGPoint.zero
+    private weak var zoomCell: ReaderPageCell?
+    private var zoomBinding: UUID?
     private var prefetchJobs: [IndexPath: [Operation]] = [:]
     init(session: ReaderSession, driver: AutoTurnDriver) { self.session = session; self.driver = driver; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        view.isMultipleTouchEnabled = true
         flow.minimumLineSpacing = 0; flow.minimumInteritemSpacing = 0
         collection = UICollectionView(frame: .zero, collectionViewLayout: flow)
         collection.backgroundColor = .systemBackground; collection.contentInsetAdjustmentBehavior = .never
@@ -39,7 +42,8 @@ import UIKit
         session.jumpAction = { [weak self] page, fraction in self?.jump(page, fraction: fraction) }
         session.zoomAction = { [weak self] scale, point, animated in self?.zoom(scale, point: point, animated: animated) }
         session.zoomPanAction = { [weak self] delta in self?.panZoom(delta) }
-        session.zoomScaleAction = { [weak self] in self?.currentCell()?.zoom.zoomScale ?? 1 }
+        session.zoomTargetAction = { [weak self] in self?.selectZoomTarget(at: $0) }
+        session.zoomScaleAction = { [weak self] in self?.selectedZoomCell()?.zoom.zoomScale ?? 1 }
         session.resetGestureAction = { [weak self] in self?.gestures?.reset() }
         refresh()
     }
@@ -51,12 +55,18 @@ import UIKit
             session.resized(size)
             flow.invalidateLayout(); pendingRestore = true
         }
-        if pendingRestore && session.ready { pendingRestore = false; jump(session.page, fraction: session.progress.pageFraction) }
+        if pendingRestore && session.ready && generation == session.generation {
+            if jump(session.page, fraction: session.progress.pageFraction) {
+                pendingRestore = false; session.restoredCanvas(generation: generation)
+            }
+        }
     }
     func refresh() {
         guard isViewLoaded, generation != session.generation || (session.ready && visibleSpread.pageCount != session.pageCount) else { return }
         generation = session.generation
+        pendingRestore = true
         if !driver.active { gestures?.reset() }
+        zoomCell = nil; zoomBinding = nil
         visibleSpread = session.ready ? session.spread : SpreadLayout(pageCount: 0, dual: false, cover: false, rtl: false)
         flow.scrollDirection = session.horizontal ? .horizontal : .vertical
         collection.isPagingEnabled = !session.continuous
@@ -68,6 +78,7 @@ import UIKit
         pendingRestore = true; view.setNeedsLayout()
     }
     func detach() {
+        driver.stop(); session.restoringCanvas()
         gestures?.reset(); gestures = nil
         prefetchJobs.values.flatMap { $0 }.forEach { $0.cancel() }; prefetchJobs.removeAll()
         for case let cell as ReaderPageCell in collection.visibleCells { cell.cancel() }
@@ -95,31 +106,43 @@ import UIKit
         let token = generation
         let target = CGSize(width: min(4096, max(1, view.bounds.width * UIScreen.main.scale)), height: min(4096, max(1, view.bounds.height * UIScreen.main.scale)))
         cell.configure(pages: pages, gap: session.preferences.bool("pref_dual_page_gap") ? 8 : 0)
+        gestures?.coordinate(cell.zoom.panGestureRecognizer)
+        let binding = cell.binding
+        cell.onRetry = { [weak self, weak cell] in
+            guard let self = self, let cell = cell, cell.binding == binding,
+                  let index = self.collection.indexPath(for: cell) else { return }
+            self.collection.reloadItems(at: [index])
+        }
         for (position, page) in pages.enumerated() {
             guard let page = page else { continue }
-            let request = session.pipeline.render(page: page, target: target) { [weak self, weak cell] image, ratio in
-                guard let self = self, let cell = cell, self.generation == token, cell.pages == pages else { return }
-                cell.show(image, at: position)
+            let request = session.pipeline.render(page: page, target: target) { [weak self, weak cell] result, ratio in
+                guard let self = self, let cell = cell, self.generation == token, cell.binding == binding else { return }
+                cell.show(result, at: position)
+                self.session.rendered(page: page, result: result, visible: self.collection.indexPathsForVisibleItems.contains(indexPath))
                 let clamped = min(20, max(0.05, ratio))
                 if self.aspects[page] != clamped {
                     let savedPage = self.session.page, savedFraction = self.session.progress.pageFraction
                     self.aspects[page] = clamped
                     if self.session.continuous {
-                        self.pendingRestore = true; self.flow.invalidateLayout(); self.collection.layoutIfNeeded()
-                        self.jump(savedPage, fraction: savedFraction); self.pendingRestore = false
+                        self.pendingRestore = true; self.session.restoringCanvas(); self.flow.invalidateLayout(); self.collection.layoutIfNeeded()
+                        if self.jump(savedPage, fraction: savedFraction) {
+                            self.pendingRestore = false; self.session.restoredCanvas(generation: token)
+                        } else { self.view.setNeedsLayout() }
                     }
                 }
             }
             cell.requests.append(request)
         }
         cell.onMagnify = { [weak self, weak cell] in
-            guard let self = self, let cell = cell, cell.zoom.zoomScale > 1.05 else { return }
+            guard let self = self, let cell = cell, cell.binding == binding, cell.zoom.zoomScale > 1.05 else { return }
             let ratio = min(3, cell.zoom.zoomScale)
             let high = CGSize(width: min(8192, target.width * ratio), height: min(8192, target.height * ratio))
             for (position, page) in pages.enumerated() {
                 guard let page = page else { continue }
-                let request = self.session.pipeline.render(page: page, target: high) { [weak cell, weak self] image, _ in
-                    guard self?.generation == token, cell?.pages == pages else { return }; cell?.show(image, at: position)
+                let request = self.session.pipeline.render(page: page, target: high) { [weak cell, weak self] result, _ in
+                    guard let self = self, let cell = cell, self.generation == token, cell.binding == binding else { return }
+                    cell.show(result, at: position)
+                    self.session.rendered(page: page, result: result, visible: self.collection.indexPathsForVisibleItems.contains(indexPath))
                 }
                 cell.requests.append(request)
             }
@@ -137,7 +160,7 @@ import UIKit
     func scrollViewDidScroll(_ scrollView: UIScrollView) { captureProgress() }
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { if driver.active { driver.stop() } }
     func captureProgress() {
-        guard !pendingRestore, session.ready, visibleSpread.count > 0 else { return }
+        guard !pendingRestore, session.ready, session.canvasReady, generation == session.generation, visibleSpread.count > 0 else { return }
         let viewport = CGRect(origin: collection.contentOffset, size: collection.bounds.size)
         let attributes = (flow.layoutAttributesForElements(in: viewport) ?? []).filter { $0.representedElementCategory == .cell }
         let sorted = attributes.sorted {
@@ -151,20 +174,26 @@ import UIKit
         if session.horizontal { fraction = reversed ? (first.frame.maxX - viewport.maxX) / max(1, first.frame.width) : (viewport.minX - first.frame.minX) / max(1, first.frame.width) }
         else { fraction = (viewport.minY - first.frame.minY) / max(1, first.frame.height) }
         session.updateProgress(page: page, fraction: session.continuous ? Double(max(0, fraction)) : 0)
+        if session.currentRenderFailed && driver.active { driver.stop() }
     }
-    func jump(_ page: Int, fraction: Double) {
-        guard visibleSpread.count > 0 else { return }
+    @discardableResult func jump(_ page: Int, fraction: Double) -> Bool {
+        guard visibleSpread.count > 0, collection.bounds.width > 0, collection.bounds.height > 0 else { return false }
+        let restoredFraction = session.continuous ? ReaderRules.clamp(fraction, 0, 1) : 0
+        let restoring = pendingRestore
+        pendingRestore = true
+        defer { pendingRestore = restoring }
         collection.layoutIfNeeded()
         let index = IndexPath(item: visual(visibleSpread.slot(for: page)), section: 0)
-        guard let frame = flow.layoutAttributesForItem(at: index)?.frame else { return }
+        guard let frame = flow.layoutAttributesForItem(at: index)?.frame else { return false }
         var offset: CGPoint
         if session.horizontal {
-            let x = reversed ? frame.maxX - collection.bounds.width - frame.width * CGFloat(fraction) : frame.minX + frame.width * CGFloat(fraction)
+            let x = reversed ? frame.maxX - collection.bounds.width - frame.width * CGFloat(restoredFraction) : frame.minX + frame.width * CGFloat(restoredFraction)
             offset = CGPoint(x: x, y: 0)
-        } else { offset = CGPoint(x: 0, y: frame.minY + frame.height * CGFloat(fraction)) }
+        } else { offset = CGPoint(x: 0, y: frame.minY + frame.height * CGFloat(restoredFraction)) }
         offset = bounded(offset)
         collection.setContentOffset(offset, animated: false)
-        session.updateProgress(page: page, fraction: fraction)
+        session.updateProgress(page: page, fraction: restoredFraction)
+        return true
     }
     private func bounded(_ point: CGPoint) -> CGPoint {
         CGPoint(x: min(max(0, collection.contentSize.width - collection.bounds.width), max(0, point.x)), y: min(max(0, collection.contentSize.height - collection.bounds.height), max(0, point.y)))
@@ -186,8 +215,20 @@ import UIKit
     private func currentCell() -> ReaderPageCell? {
         collection.cellForItem(at: IndexPath(item: visual(visibleSpread.slot(for: session.page)), section: 0)) as? ReaderPageCell
     }
+    private func selectZoomTarget(at point: CGPoint) {
+        let local = collection.convert(point, from: view)
+        guard let index = collection.indexPathForItem(at: local), let cell = collection.cellForItem(at: index) as? ReaderPageCell else {
+            zoomCell = nil; zoomBinding = nil; return
+        }
+        zoomCell = cell; zoomBinding = cell.binding
+    }
+    private func selectedZoomCell() -> ReaderPageCell? {
+        if let cell = zoomCell, cell.binding == zoomBinding { return cell }
+        return nil
+    }
     func zoom(_ scale: CGFloat, point: CGPoint?, animated: Bool) {
-        guard let cell = currentCell() else { return }
+        if let point = point { selectZoomTarget(at: point) }
+        guard let cell = selectedZoomCell() ?? (point == nil && zoomBinding == nil ? currentCell() : nil) else { return }
         if scale <= 1 { cell.zoom.setZoomScale(1, animated: animated); return }
         let local = point.map { cell.zoom.convert($0, from: view) } ?? CGPoint(x: cell.zoom.bounds.midX, y: cell.zoom.bounds.midY)
         let rect = CGRect(x: local.x - cell.zoom.bounds.width / scale / 2, y: local.y - cell.zoom.bounds.height / scale / 2, width: cell.zoom.bounds.width / scale, height: cell.zoom.bounds.height / scale)
@@ -195,7 +236,7 @@ import UIKit
         zoomOrigin = cell.zoom.contentOffset
     }
     func panZoom(_ delta: CGPoint) {
-        guard let cell = currentCell() else { return }
+        guard let cell = selectedZoomCell() else { return }
         cell.zoom.contentOffset = CGPoint(x: min(max(0, cell.zoom.contentSize.width - cell.zoom.bounds.width), max(0, zoomOrigin.x - delta.x * 2)), y: min(max(0, cell.zoom.contentSize.height - cell.zoom.bounds.height), max(0, zoomOrigin.y - delta.y * 2)))
     }
     var scrollRecognizer: UIPanGestureRecognizer { collection.panGestureRecognizer }
@@ -206,8 +247,11 @@ import UIKit
     private let stack = UIStackView()
     private var images: [UIImageView] = []
     var pages: [Int?] = []
+    private(set) var binding = UUID()
     var requests: [Operation] = []
     var onMagnify: (() -> Void)?
+    var onRetry: (() -> Void)?
+    private var failures: [UIView] = []
     override init(frame: CGRect) {
         super.init(frame: frame)
         zoom.minimumZoomScale = 1; zoom.maximumZoomScale = 4; zoom.delegate = self
@@ -216,17 +260,40 @@ import UIKit
         zoom.addSubview(stack); contentView.addSubview(zoom)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    override func prepareForReuse() { super.prepareForReuse(); cancel(); pages = []; onMagnify = nil }
+    override func prepareForReuse() { super.prepareForReuse(); cancel(); binding = UUID(); pages = []; onMagnify = nil; onRetry = nil }
     func cancel() { requests.forEach { $0.cancel() }; requests.removeAll() }
     func configure(pages: [Int?], gap: CGFloat) {
-        cancel(); self.pages = pages
+        cancel(); binding = UUID(); self.pages = pages
         zoom.setZoomScale(1, animated: false)
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        images = pages.map { _ in let image = UIImageView(); image.contentMode = .scaleAspectFit; image.backgroundColor = .systemBackground; return image }
-        images.forEach { stack.addArrangedSubview($0) }; stack.spacing = gap
+        failures.removeAll()
+        images = pages.map { page in
+            let panel = UIView()
+            let image = UIImageView(); image.contentMode = .scaleAspectFit; image.backgroundColor = .systemBackground
+            image.translatesAutoresizingMaskIntoConstraints = false; panel.addSubview(image)
+            NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: panel.leadingAnchor), image.trailingAnchor.constraint(equalTo: panel.trailingAnchor), image.topAnchor.constraint(equalTo: panel.topAnchor), image.bottomAnchor.constraint(equalTo: panel.bottomAnchor)])
+            let error = UIStackView(); error.axis = .vertical; error.spacing = 12; error.alignment = .center
+            let label = UILabel(); label.text = NSLocalizedString("error_render", comment: ""); label.numberOfLines = 0; label.textAlignment = .center
+            let button = UIButton(type: .system); button.setTitle(NSLocalizedString("retry", comment: ""), for: .normal)
+            button.addTarget(self, action: #selector(retry), for: .touchUpInside)
+            error.addArrangedSubview(label); error.addArrangedSubview(button)
+            error.translatesAutoresizingMaskIntoConstraints = false; panel.addSubview(error); error.isHidden = true
+            NSLayoutConstraint.activate([error.centerXAnchor.constraint(equalTo: panel.centerXAnchor), error.centerYAnchor.constraint(equalTo: panel.centerYAnchor), error.widthAnchor.constraint(lessThanOrEqualTo: panel.widthAnchor, multiplier: 0.9)])
+            failures.append(error); stack.addArrangedSubview(panel)
+            if page != nil { image.accessibilityLabel = NSLocalizedString("loading", comment: "") }
+            return image
+        }
+        stack.spacing = gap
         setNeedsLayout()
     }
-    func show(_ image: UIImage?, at position: Int) { if images.indices.contains(position) { images[position].image = image } }
+    @objc private func retry() { onRetry?() }
+    func show(_ result: Result<UIImage, Error>, at position: Int) {
+        guard images.indices.contains(position) else { return }
+        switch result {
+        case .success(let image): images[position].image = image; images[position].accessibilityLabel = nil; failures[position].isHidden = true
+        case .failure: images[position].image = nil; failures[position].isHidden = false
+        }
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         if zoom.bounds.size != contentView.bounds.size {

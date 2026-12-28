@@ -1,46 +1,64 @@
 Windows verification - 2026-12-29
+Second-audit P0/P1 repair; ios-custom local commit only.
 
 $ python scripts/verify-ios.py
 PASS required file structure
 PASS YAML syntax, target ownership, iOS16 / Swift5 settings and dual-cloud triggers
 PASS plist / privacy XML, asset JSON and real RGB 1024x1024 PNG
-PASS 106 bilingual keys, placeholders and five exact reading labels
-PASS 37 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS 108 bilingual keys, placeholders and five exact reading labels
+PASS 40 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS second-audit P0/P1 source gates and independent UTF-16 / offset / Deflate fixture models (not Swift execution)
 PASS diagnostic whitelist and embedded Stored / Deflate / image fixtures
 PASS XcodeGen 2.44.1 SHA-256 pin, shared dual-cloud build and unsigned arm64 IPA guards
-PASS source hygiene: 60 files; 18 Swift test methods registered (execution requires Swift)
-PASS verify-ios: 5172 checks; structural verification only, macOS swift test / xcodebuild still required
+PASS source hygiene: 63 files; 32 Swift test methods registered (execution requires Swift)
+PASS verify-ios: 6504 checks; structural verification only, macOS swift test / xcodebuild still required
+Exit code: 0
 
 $ python -S scripts/verify-ios.py
 PASS required file structure
 PASS YAML syntax, target ownership, iOS16 / Swift5 settings and dual-cloud triggers
 PASS plist / privacy XML, asset JSON and real RGB 1024x1024 PNG
-PASS 106 bilingual keys, placeholders and five exact reading labels
-PASS 37 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS 108 bilingual keys, placeholders and five exact reading labels
+PASS 40 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS second-audit P0/P1 source gates and independent UTF-16 / offset / Deflate fixture models (not Swift execution)
 PASS diagnostic whitelist and embedded Stored / Deflate / image fixtures
 PASS XcodeGen 2.44.1 SHA-256 pin, shared dual-cloud build and unsigned arm64 IPA guards
-PASS source hygiene: 60 files; 18 Swift test methods registered (execution requires Swift)
-PASS verify-ios: 5169 checks; structural verification only, macOS swift test / xcodebuild still required
+PASS source hygiene: 63 files; 32 Swift test methods registered (execution requires Swift)
+PASS verify-ios: 6501 checks; structural verification only, macOS swift test / xcodebuild still required
+Exit code: 0
 
 $ Git Bash -n scripts/build-unsigned-ipa.sh
-PASS bash -n scripts/build-unsigned-ipa.sh
+
+Exit code: 0
 
 $ Git Bash -n scripts/install-xcodegen.sh
-PASS bash -n scripts/install-xcodegen.sh
 
-$ python -m py_compile verifier and asset generator
-PASS Python syntax compilation
+Exit code: 0
 
-NOT RUN swift test: Swift toolchain is not installed on this Windows host.
-NOT RUN xcodebuild / IPA / device acceptance: macOS Xcode and an iPhone are not available in this task.
+PASS Python syntax compilation: verifier and asset generator (no bytecode artifacts).
+
+$ git diff --check
+
+Exit code: 0
+
+swift: not installed / not on PATH
+xcodebuild: not installed / not on PATH
+NOT RUN swift test: 32 registered methods require the Swift toolchain.
+NOT RUN xcodebuild / IPA / simulator / device acceptance: macOS Xcode is unavailable.
+Python source gates and independent models are not Swift or Apple SDK execution.
 
 $ git -C Android branch --show-current
 local-custom
+Exit code: 0
 
 $ git -C Android rev-parse HEAD
 c4c5921d4e6514b76c8179ec5699b7e5e587d2de
+Exit code: 0
 
 $ git -C Android status --porcelain
 
-PASS Android local-custom baseline is unchanged and the working tree is clean.
+Exit code: 0
+
+PASS Android local-custom baseline c4c5921d4e6514b76c8179ec5699b7e5e587d2de is unchanged and clean.
 No git push and no ADB commands were executed.
+The new local iOS commit SHA and final clean status are reported separately to avoid a self-referencing commit.

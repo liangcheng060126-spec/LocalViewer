@@ -24,9 +24,8 @@ jobs:
           if [[ -d "$preferred" ]]; then
             echo "DEVELOPER_DIR=$preferred" >> "$GITHUB_ENV"
           else
-            echo "::warning::Using runner default Xcode"
-            find /Applications -maxdepth 1 -name 'Xcode*.app' -print
-            xcode-select -p
+            echo "::error::Required Xcode 16.4 is unavailable"
+            exit 1
           fi
       - name: Verify, swift test and build
         env:

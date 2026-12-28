@@ -112,7 +112,7 @@ private final class ProbeLatch {
                 }
                 return true
             case .chapterParser:
-                return ChapterParser.parse("第一章 标题\n" + String(repeating: "正文", count: 50)).chapters.count == 1
+                return try ChapterParser.parse("第一章 标题\n" + String(repeating: "正文", count: 50)).chapters.count == 1
             case .turnRules:
                 return ReaderRules.turnsPerSecond(-1) == 12 && ReaderRules.turnsPerSecond(0) == 2 && HoldGesture.pending.updated(dx: 120, dy: 0) == .page && ReaderRules.mode(saved: 0, layout: .webtoon) == .scroll
             case .privacyFilter:

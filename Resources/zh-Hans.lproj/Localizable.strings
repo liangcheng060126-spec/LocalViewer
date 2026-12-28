@@ -104,3 +104,5 @@
 "GB18030" = "GB18030";
 "GBK" = "GBK";
 "Big5" = "Big5";
+"charset_auto_retry" = "自动识别编码并重试";
+"error_render" = "此页渲染失败。";

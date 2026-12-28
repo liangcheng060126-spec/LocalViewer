@@ -47,26 +47,27 @@ enum TextDecoder {
         let bom: TextCharset? = head.starts(with: [0xEF, 0xBB, 0xBF]) ? .utf8 : head.starts(with: [0xFF, 0xFE]) ? .utf16LE : head.starts(with: [0xFE, 0xFF]) ? .utf16BE : nil
         if let bom = bom, let text = decoded(bom) { return (text, bom) }
         let sample = Data(data.prefix(64 * 1024))
+        let utf8 = decoded(.utf8)
+        // Sparse embedded NULs in otherwise valid UTF-8 are not sufficient
+        // evidence. ASCII UTF-16 is also valid UTF-8, but has dense parity NULs.
         if sample.count >= 4, data.count % 2 == 0 {
             let bytes = Array(sample)
             let pairs = bytes.count / 2
             let even = stride(from: 0, to: pairs * 2, by: 2).filter { bytes[$0] == 0 }.count
             let odd = stride(from: 1, to: pairs * 2, by: 2).filter { bytes[$0] == 0 }.count
-            if max(even, odd) >= max(1, pairs / 32), max(even, odd) >= min(even, odd) * 2 + 1 {
+            let dominant = max(even, odd), minority = min(even, odd)
+            let minimum = utf8 == nil ? max(1, pairs / 32) : max(1, (pairs + 2) / 3)
+            if dominant >= minimum, dominant > minority, dominant >= minority * 2 {
                 let charset: TextCharset = odd > even ? .utf16LE : .utf16BE
                 if let text = decoded(charset), score(text) > -1 { return (text, charset) }
             }
         }
-        // Only trim a sample boundary, never discard bytes from the full document.
-        let trims = data.count > sample.count ? 0...3 : 0...0
-        for trim in trims where sample.count >= trim {
-            if String(data: sample.prefix(sample.count - trim), encoding: .utf8) != nil,
-               let text = decoded(.utf8) { return (text, .utf8) }
-        }
+        if let text = utf8 { return (text, .utf8) }
         var best: (String, TextCharset, Double)?
         for charset in [TextCharset.gb18030, .gbk, .big5] {
             guard let encoding = charset.encoding else { continue }
             var quality: Double?
+            // Trim only the detection sample, never bytes from the document.
             for trim in 0...3 where sample.count >= trim {
                 if let text = String(data: sample.prefix(sample.count - trim), encoding: encoding) {
                     let measured = score(text) + byteLegality(sample, charset: charset)

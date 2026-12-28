@@ -29,3 +29,21 @@ struct ContentsEntry: Identifiable, Equatable {
     var page: Int
 }
 enum DocumentError: Error { case unsupported, corrupt, encrypted, empty, tooLarge, invalidPath, unavailable, conflict }
+
+enum LibraryIndex {
+    static func validated(_ input: [Book]) throws -> [Book] {
+        var ids = Set<UUID>()
+        return try input.map { value in
+            guard ids.insert(value.id).inserted, !value.sourceName.isEmpty,
+                  value.sourceName != ".", value.sourceName != "..",
+                  !value.sourceName.contains("/"), !value.sourceName.contains("\\"),
+                  !value.sourceName.contains("\0"), value.pageCount >= 0 else { throw DocumentError.corrupt }
+            var book = value
+            book.progress.realPage = min(max(0, book.progress.realPage), max(0, book.pageCount - 1))
+            book.progress.pageFraction = book.progress.pageFraction.isFinite ? ReaderRules.clamp(book.progress.pageFraction, 0, 1) : 0
+            if let index = book.progress.chapterIndex, index < 0 { book.progress.chapterIndex = nil }
+            if let offset = book.progress.characterOffset, offset < 0 { book.progress.characterOffset = nil }
+            return book
+        }
+    }
+}

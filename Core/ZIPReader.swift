@@ -86,9 +86,14 @@ final class ZIPReader {
         guard cursor == directory.count else { throw DocumentError.corrupt }
         // Local records cannot overlap another record's payload or header.
         let ordered = entries.sorted { $0.localOffset < $1.localOffset }
-        for i in ordered.indices where i + 1 < ordered.count {
+        for i in ordered.indices {
             let start = try dataStart(ordered[i], handle: handle)
-            guard start + UInt64(ordered[i].compressedSize) <= ordered[i + 1].localOffset else { throw DocumentError.corrupt }
+            let bound = i + 1 < ordered.count ? ordered[i + 1].localOffset : centralOffset
+            let end = start + UInt64(ordered[i].compressedSize)
+            guard end <= bound else { throw DocumentError.corrupt }
+            if ordered[i].flags & 8 != 0 {
+                try validateDescriptor(ordered[i], handle: handle, offset: end, bound: bound)
+            }
         }
     }
     static func validatePath(_ name: String) throws {
@@ -125,6 +130,15 @@ final class ZIPReader {
         guard result.count == entry.size, CRC32.checksum(result) == entry.crc else { throw DocumentError.corrupt }
         return result
     }
+    private func validateDescriptor(_ entry: ZIPEntry, handle: FileHandle, offset: UInt64, bound: UInt64) throws {
+        let first = try Self.read(handle, offset: offset, count: 12, bound: bound)
+        // CRC may itself equal the optional signature. Accept either unambiguous
+        // complete layout, without reading across the next local record.
+        if first.u32(0) == entry.crc, Int(first.u32(4)) == entry.compressedSize, Int(first.u32(8)) == entry.size { return }
+        guard first.u32(0) == 0x08074B50 else { throw DocumentError.corrupt }
+        let signed = try Self.read(handle, offset: offset, count: 16, bound: bound)
+        guard signed.u32(4) == entry.crc, Int(signed.u32(8)) == entry.compressedSize, Int(signed.u32(12)) == entry.size else { throw DocumentError.corrupt }
+    }
     private func inflate(handle: FileHandle, start: UInt64, entry: ZIPEntry, limit: Int) throws -> Data {
         #if canImport(Compression)
         let output = UnsafeMutablePointer<UInt8>.allocate(capacity: 65_536)
@@ -141,6 +155,10 @@ final class ZIPReader {
             try chunk.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 guard let input = raw.bindMemory(to: UInt8.self).baseAddress else { throw DocumentError.corrupt }
                 stream.src_ptr = input; stream.src_size = count
+                defer {
+                    stream.src_ptr = UnsafePointer(output)
+                    stream.src_size = 0
+                }
                 repeat {
                     stream.dst_ptr = output; stream.dst_size = 65_536
                     let before = stream.src_size
@@ -154,8 +172,12 @@ final class ZIPReader {
                         ended = true; break
                     }
                     guard produced > 0 || stream.src_size < before else { throw DocumentError.corrupt }
-                    // Drain a full output buffer even after all input in this chunk was consumed.
-                    if stream.src_size == 0 && stream.dst_size > 0 { break }
+                    if stream.src_size == 0 {
+                        // An intermediate chunk needs fresh input, even if output
+                        // was exactly full. Only the final chunk may be drained.
+                        if readCount < entry.compressedSize { break }
+                        if stream.dst_size > 0 { throw DocumentError.corrupt }
+                    }
                 } while true
             }
             if ended { break }

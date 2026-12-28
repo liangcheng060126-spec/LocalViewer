@@ -18,7 +18,14 @@ import Combine
         ZStack {
             ReaderCanvas(session: session, driver: driver)
             if !session.ready {
-                if let error = session.errorKey { VStack(spacing: 20) { Text(LocalizedStringKey(error)); Button("retry") { session.reload() }; Button("back") { dismiss() } }.padding().background(.regularMaterial) }
+                if let error = session.errorKey {
+                    VStack(spacing: 20) {
+                        Text(LocalizedStringKey(error))
+                        Button("retry") { session.reload() }
+                        if session.book.kind == .text { Button("charset_auto_retry") { session.reload(charset: .automatic) } }
+                        Button("back") { dismiss() }
+                    }.padding().background(.regularMaterial)
+                }
                 else { ProgressView("loading") }
             }
             if session.menuVisible { controls }
@@ -63,10 +70,10 @@ import Combine
             ForEach([ReadingMode.leftToRight, .rightToLeft, .vertical, .webtoon, .continuousVertical, .horizontalStrip], id: \.rawValue) { mode in
                 Button(LocalizedStringKey("layout_\(mode.rawValue)")) { session.selectLayout(mode) }
             }
-        } label: { Image(systemName: "rectangle.split.2x1") }.accessibilityLabel(Text("reading_layout"))
+        } label: { Image(systemName: "rectangle.split.2x1") }.accessibilityLabel(Text("reading_layout")).disabled(!session.ready)
     }
     private var charsetMenu: some View {
-        Picker("charset", selection: Binding(get: { session.charset }, set: { value in driver.stop(); session.charset = value; session.reload() })) {
+        Picker("charset", selection: Binding(get: { session.requestedCharset }, set: { value in driver.stop(); session.reload(charset: value) })) {
             ForEach(TextCharset.allCases, id: \.rawValue) { value in Text(LocalizedStringKey(value.label)).tag(value) }
         }.pickerStyle(.menu)
     }

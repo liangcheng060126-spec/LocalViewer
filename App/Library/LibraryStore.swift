@@ -2,12 +2,7 @@ import Foundation
 import CryptoKit
 
 actor LibraryStore {
-    struct Operation: Codable {
-        enum Kind: String, Codable { case importing, trash, restore, delete }
-        let kind: Kind
-        let id: UUID
-        let next: [Book]
-    }
+    typealias Operation = LibraryJournal.Operation
     let root: URL
     let covers: URL
     private var books: [Book] = []
@@ -21,55 +16,27 @@ actor LibraryStore {
         let documents = try fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.createDirectory(at: documents.appendingPathComponent("Imports"), withIntermediateDirectories: true)
         let index = root.appendingPathComponent("library.json")
-        books = fm.fileExists(atPath: index.path) ? try JSONDecoder().decode([Book].self, from: Data(contentsOf: index)) : []
-        let journal = root.appendingPathComponent("operations.json")
-        if fm.fileExists(atPath: journal.path) {
-            let operation = try JSONDecoder().decode(Operation.self, from: Data(contentsOf: journal))
-            try Self.apply(operation, root: root)
-            books = operation.next
-            try Self.write(books, to: index)
-            try fm.removeItem(at: journal)
-        }
+        books = try LibraryIndex.validated(fm.fileExists(atPath: index.path) ? JSONDecoder().decode([Book].self, from: Data(contentsOf: index)) : [])
+        if let recovered = try LibraryJournal.recoverPending(root: root) { books = recovered }
         // Incomplete staging copies without a journal were never committed.
         for file in try fm.contentsOfDirectory(at: root.appendingPathComponent("Staging"), includingPropertiesForKeys: nil) { try fm.removeItem(at: file) }
-        if !fm.fileExists(atPath: index.path) { try Self.write(books, to: index) }
-        try Self.write(Dictionary(uniqueKeysWithValues: books.map { ($0.id.uuidString, $0.progress) }), to: root.appendingPathComponent("progress.json"))
+        try LibraryJournal.writeIndex(books, root: root)
     }
     func snapshot() -> [Book] { books }
     func sourceURL(_ book: Book) -> URL {
         root.appendingPathComponent(book.trashed ? "Trash" : "Library").appendingPathComponent(book.id.uuidString).appendingPathComponent("source").appendingPathComponent(book.sourceName)
     }
-    private static func write<T: Encodable>(_ value: T, to url: URL) throws {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(value).write(to: url, options: .atomic)
-    }
-    private static func apply(_ operation: Operation, root: URL) throws {
-        let fm = FileManager.default
-        let id = operation.id.uuidString
-        let library = root.appendingPathComponent("Library").appendingPathComponent(id)
-        let trash = root.appendingPathComponent("Trash").appendingPathComponent(id)
-        let stage = root.appendingPathComponent("Staging").appendingPathComponent(id)
-        if operation.kind == .delete {
-            if fm.fileExists(atPath: trash.path) { try fm.removeItem(at: trash) }
-            return
-        }
-        let from = operation.kind == .importing ? stage : operation.kind == .trash ? library : trash
-        let to = operation.kind == .trash ? trash : library
-        if fm.fileExists(atPath: to.path) {
-            guard !fm.fileExists(atPath: from.path) else { throw DocumentError.conflict }
-        } else { try fm.moveItem(at: from, to: to) }
+    private func recoverPending() throws {
+        if let recovered = try LibraryJournal.recoverPending(root: root) { books = recovered }
     }
     private func transact(_ operation: Operation) throws {
         let journal = root.appendingPathComponent("operations.json")
         guard !manager.fileExists(atPath: journal.path) else { throw DocumentError.unavailable }
-        try Self.write(operation, to: journal)
-        try Self.apply(operation, root: root)
-        try Self.write(operation.next, to: root.appendingPathComponent("library.json"))
-        books = operation.next
-        try Self.write(Dictionary(uniqueKeysWithValues: books.map { ($0.id.uuidString, $0.progress) }), to: root.appendingPathComponent("progress.json"))
-        try manager.removeItem(at: journal)
+        try LibraryJournal.write(LibraryJournal.validated(operation), to: journal)
+        try recoverPending()
     }
     func importDocument(_ external: URL, charset: TextCharset) async throws -> Book {
+        try recoverPending()
         let access = external.startAccessingSecurityScopedResource()
         defer { if access { external.stopAccessingSecurityScopedResource() } }
         let id = UUID()
@@ -77,12 +44,17 @@ actor LibraryStore {
         let source = stage.appendingPathComponent("source")
         try manager.createDirectory(at: source, withIntermediateDirectories: true)
         var committed = false
-        defer { if !committed && !manager.fileExists(atPath: root.appendingPathComponent("operations.json").path) { try? manager.removeItem(at: stage) } }
+        defer {
+            if !committed && !manager.fileExists(atPath: root.appendingPathComponent("operations.json").path) {
+                try? manager.removeItem(at: stage)
+                try? manager.removeItem(at: covers.appendingPathComponent(id.uuidString + ".jpg"))
+            }
+        }
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var copyError: Error?
         let name = external.lastPathComponent
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw DocumentError.invalidPath }
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains("\0") else { throw DocumentError.invalidPath }
         let local = source.appendingPathComponent(name)
         coordinator.coordinate(readingItemAt: external, options: [], error: &coordinationError) { url in
             do {
@@ -107,9 +79,10 @@ actor LibraryStore {
             if let title = image.comic?.title { book.title = title }
         }
         book.detectedWideCover = pageSource.aspectRatio(page: 0) > 1
-        try Self.write(book, to: stage.appendingPathComponent("metadata.json"))
+        try LibraryJournal.write(book, to: stage.appendingPathComponent("metadata.json"))
         // Rendering here is serialized with library operations; no detached mutation of the source.
         try await ThumbnailService(root: covers).create(id: id, source: pageSource)
+        try recoverPending()
         try transact(Operation(kind: .importing, id: id, next: books + [book]))
         committed = true
         return book
@@ -153,25 +126,26 @@ actor LibraryStore {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
     func move(_ id: UUID, toTrash: Bool) throws {
+        try recoverPending()
         guard let index = books.firstIndex(where: { $0.id == id }), books[index].trashed != toTrash else { return }
         var next = books; next[index].trashed = toTrash
         try transact(Operation(kind: toTrash ? .trash : .restore, id: id, next: next))
     }
     func delete(_ id: UUID) throws {
+        try recoverPending()
         guard books.contains(where: { $0.id == id && $0.trashed }) else { throw DocumentError.unavailable }
         try transact(Operation(kind: .delete, id: id, next: books.filter { $0.id != id }))
         try? manager.removeItem(at: covers.appendingPathComponent(id.uuidString + ".jpg"))
     }
     func saveProgress(id: UUID, progress: ReadingProgress, pageCount: Int, charset: TextCharset) throws {
-        guard let index = books.firstIndex(where: { $0.id == id }) else { return }
-        var next = books
-        next[index].progress = progress; next[index].pageCount = pageCount; next[index].lastRead = Date(); next[index].charset = charset
-        try Self.write(next, to: root.appendingPathComponent("library.json"))
-        books = next
-        try Self.write(Dictionary(uniqueKeysWithValues: books.map { ($0.id.uuidString, $0.progress) }), to: root.appendingPathComponent("progress.json"))
+        // Commit recovered state to actor memory before a later progress write
+        // can fail. Otherwise a removed journal could leave stale actor state.
+        try recoverPending()
+        books = try LibraryJournal.saveProgress(id: id, progress: progress, pageCount: pageCount, charset: charset, books: books, root: root)
     }
     func validateIndex() -> Bool {
         guard let bytes = try? Data(contentsOf: root.appendingPathComponent("library.json")), let decoded = try? JSONDecoder().decode([Book].self, from: bytes) else { return false }
-        return decoded.count == books.count
+        guard let validated = try? LibraryIndex.validated(decoded) else { return false }
+        return validated == books && !manager.fileExists(atPath: root.appendingPathComponent("operations.json").path)
     }
 }

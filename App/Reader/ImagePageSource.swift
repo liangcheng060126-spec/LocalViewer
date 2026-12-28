@@ -107,11 +107,11 @@ final class ImagePageSource: ReaderPageSource {
 }
 
 enum PageSourceFactory {
-    static func open(url: URL, kind: ReaderKind, charset: TextCharset, width: CGFloat = 360, height: CGFloat = 640, font: Int = 24, line: Int = 150) throws -> ReaderPageSource {
+    static func open(url: URL, kind: ReaderKind, charset: TextCharset, width: CGFloat = 360, height: CGFloat = 640, font: Int = 24, line: Int = 150, isCancelled: @escaping () -> Bool = { false }) throws -> ReaderPageSource {
         switch kind {
         case .image: return try ImagePageSource(url: url)
         case .pdf: return try PDFPageSource(url: url)
-        case .text: return try TextPageSource(url: url, charset: charset, size: CGSize(width: width, height: height), font: font, line: line)
+        case .text: return try TextPageSource(url: url, charset: charset, size: CGSize(width: width, height: height), font: font, line: line, isCancelled: isCancelled)
         }
     }
 }
