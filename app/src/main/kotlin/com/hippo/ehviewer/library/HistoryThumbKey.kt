@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.library
 
 import com.hippo.ehviewer.smb.SmbCache
+import com.hippo.ehviewer.webdav.POSTER
 import com.hippo.ehviewer.webdav.WebDavCache
 import okio.Path
 import okio.Path.Companion.toPath
@@ -42,6 +43,18 @@ object HistoryThumbKey {
         return "$DAV_PREFIX$sourceId:$remote"
     }
 
+    internal fun serverPosterTarget(key: String): com.hippo.ehviewer.ui.player.InternalVideoSource.WebDav? {
+        if (!key.startsWith(DAV_PREFIX) || !key.endsWith("/$POSTER")) return null
+        val (sourceId, remote) = parseSourceRemote(key, DAV_PREFIX) ?: return null
+        val path = remote.removeSuffix("/$POSTER")
+        if (ServerLocation.parse(path) == null) return null
+        return com.hippo.ehviewer.ui.player.InternalVideoSource.WebDav(sourceId, path)
+    }
+
+    internal fun plexPosterPath(mediaPath: String): String = "${mediaPath.trim('/')}/$POSTER"
+
+    internal fun plexPoster(sourceId: Long, mediaPath: String): String = webdav(sourceId, plexPosterPath(mediaPath))
+
     /** Network archive cover identity (ZIP/RAR/… first page in [ArchiveCoverCache]). */
     fun smbArchive(sourceId: Long, remoteRelativeFile: String): String {
         val remote = remoteRelativeFile.replace('\\', '/').trimStart('/')
@@ -57,13 +70,13 @@ object HistoryThumbKey {
     fun smbZip(sourceId: Long, zipRel: String, memberRel: String): String {
         val zip = zipRel.replace('\\', '/').trimStart('/')
         val member = memberRel.replace('\\', '/').trimStart('/')
-        return "$SMB_ZIP_PREFIX$sourceId:$zip!$member"
+        return "$SMB_ZIP_PREFIX$sourceId:" + ZipPaths.memberKey(zip, member)
     }
 
     fun webdavZip(sourceId: Long, zipRel: String, memberRel: String): String {
         val zip = zipRel.replace('\\', '/').trimStart('/')
         val member = memberRel.replace('\\', '/').trimStart('/')
-        return "$DAV_ZIP_PREFIX$sourceId:$zip!$member"
+        return "$DAV_ZIP_PREFIX$sourceId:" + ZipPaths.memberKey(zip, member)
     }
 
     /** Local video frame in [VideoThumbnail] cache (path may be absolute or content URI). */
@@ -145,7 +158,10 @@ object HistoryThumbKey {
             }
             key.startsWith(DAV_PREFIX) -> {
                 val (sourceId, remote) = parseSourceRemote(key, DAV_PREFIX) ?: return null
-                return WebDavCache.cachedThumbIfPresent(sourceId, remote)?.toString()
+                WebDavCache.cachedThumbIfPresent(sourceId, remote)?.let { return it.toString() }
+                if (!remote.endsWith("/$POSTER")) return null
+                val video = VideoThumbnailSource.WebDav(sourceId, remote.removeSuffix("/$POSTER"))
+                return VideoThumbnail.cachedJpegIfPresent(video)?.absolutePath
             }
             key.startsWith(SMB_ARCH_PREFIX) || key.startsWith(DAV_ARCH_PREFIX) -> {
                 val cacheKey = archiveCacheKey(key) ?: return null
@@ -260,10 +276,8 @@ object HistoryThumbKey {
         if (sep <= 0) return null
         val sourceId = rest.substring(0, sep).toLongOrNull() ?: return null
         val path = rest.substring(sep + 1)
-        val bang = path.indexOf('!')
-        if (bang <= 0 || bang >= path.length - 1) return null
-        val zip = path.substring(0, bang).replace('\\', '/').trimStart('/')
-        val member = path.substring(bang + 1).replace('\\', '/').trimStart('/')
+        val (archive, member) = ZipPaths.parseMemberKey(path) ?: return null
+        val zip = archive.replace('\\', '/').trimStart('/')
         if (zip.isEmpty() || member.isEmpty()) return null
         return Triple(sourceId, zip, member)
     }

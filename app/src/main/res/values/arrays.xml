@@ -120,6 +120,18 @@
         <item>@string/settings_caption_three</item>
         <item>@string/settings_caption_full</item>
     </string-array>
+    <integer-array name="book_caption_mode_values" translatable="false">
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>0</item>
+    </integer-array>
+    <string-array name="book_caption_mode_entries" translatable="false">
+        <item>@string/settings_caption_two</item>
+        <item>@string/settings_caption_three</item>
+        <item>@string/settings_caption_four</item>
+        <item>@string/settings_caption_full</item>
+    </string-array>
     <string-array name="caption_overflow_entries" translatable="false">
         <item>@string/settings_square_grid_off</item>
         <item>@string/settings_overflow_long_caption</item>
@@ -137,6 +149,22 @@
         <item>@string/settings_caption_full_title</item>
         <item>@string/settings_caption_full</item>
     </string-array>
+    <string-array name="metadata_caption_mode_entries" translatable="false">
+        <item>@string/settings_caption_rolling</item>
+        <item>@string/settings_caption_three</item>
+        <item>@string/settings_caption_four</item>
+        <item>@string/settings_caption_full_details</item>
+        <item>@string/settings_caption_full_metadata_title</item>
+        <item>@string/settings_caption_full</item>
+    </string-array>
+    <integer-array name="metadata_caption_mode_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>5</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+    </integer-array>
     <integer-array name="music_caption_mode_values" translatable="false">
         <item>0</item>
         <item>1</item>
@@ -216,28 +244,46 @@
     </integer-array>
 
     <string-array name="webdav_concurrent_listing_entries" translatable="false">
+        <item>1</item>
+        <item>2</item>
         <item>3</item>
+        <item>4</item>
         <item>5</item>
+        <item>6</item>
         <item>7</item>
+        <item>8</item>
     </string-array>
 
     <integer-array name="webdav_concurrent_listing_entry_values" translatable="false">
+        <item>1</item>
+        <item>2</item>
         <item>3</item>
+        <item>4</item>
         <item>5</item>
+        <item>6</item>
         <item>7</item>
+        <item>8</item>
     </integer-array>
 
     <string-array name="webdav_download_slots_entries" translatable="false">
+        <item>1</item>
         <item>2</item>
+        <item>3</item>
         <item>4</item>
+        <item>5</item>
         <item>6</item>
+        <item>7</item>
         <item>8</item>
     </string-array>
 
     <integer-array name="webdav_download_slots_entry_values" translatable="false">
+        <item>1</item>
         <item>2</item>
+        <item>3</item>
         <item>4</item>
+        <item>5</item>
         <item>6</item>
+        <item>7</item>
         <item>8</item>
     </integer-array>
 
@@ -937,8 +983,6 @@
         <item>SKIV (WCG)</item>
         <item>SKIV Piecewise (SDR)</item>
         <item>SKIV Piecewise (WCG)</item>
-        <item>SKIV Auto Tone (SDR)</item>
-        <item>SKIV Auto Tone (WCG)</item>
         <item>MPCVR (SDR)</item>
         <item>MPCVR (WCG)</item>
     </string-array>
@@ -948,8 +992,6 @@
         <item>2</item>
         <item>3</item>
         <item>4</item>
-        <item>7</item>
-        <item>8</item>
         <item>5</item>
         <item>6</item>
     </integer-array>
@@ -958,6 +1000,8 @@
         <item>@string/settings_media3_audio_off</item>
         <item>@string/settings_media3_audio_device</item>
         <item>@string/settings_media3_audio_stereo</item>
+        <item>@string/video_center_stereo</item>
+        <item>@string/video_boost_stereo</item>
         <item>@string/video_dialogue_stereo</item>
         <item>@string/video_night_stereo</item>
         <item>@string/video_mono</item>
@@ -965,7 +1009,7 @@
         <item>@string/music_direct</item>
     </string-array>
     <integer-array name="media3_audio_downmixing_values" translatable="false">
-        <item>0</item><item>1</item><item>2</item><item>4</item><item>5</item><item>6</item><item>3</item><item>7</item>
+        <item>0</item><item>1</item><item>2</item><item>8</item><item>9</item><item>4</item><item>5</item><item>6</item><item>3</item><item>7</item>
     </integer-array>
     <string-array name="sdr_tone_mapper_entries">
         <item>@string/image_conversion_tone_off</item>

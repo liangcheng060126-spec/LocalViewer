@@ -38,6 +38,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.ShapeDefaults
@@ -76,6 +77,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +110,7 @@ import com.hippo.ehviewer.library.EmptyArchiveRegistry
 import com.hippo.ehviewer.library.LandscapeCoverMarks
 import com.hippo.ehviewer.library.LocalLibrary
 import com.hippo.ehviewer.library.PdfPageCounts
+import com.hippo.ehviewer.library.PlexMetadata
 import com.hippo.ehviewer.library.ReaderPageThumb
 import com.hippo.ehviewer.library.VideoThumbnail
 import com.hippo.ehviewer.library.VideoThumbnailSource
@@ -302,15 +306,27 @@ fun browseListSupportingLine(
     lastModifiedMs: Long = 0L,
     readProgress: Int = 0,
     durationMs: Long? = null,
+    releaseDate: String? = null,
 ): String = browseListMetaSegments(
     typeLabel = typeLabel,
     durationMs = durationMs,
     sizeBytes = sizeBytes,
     pageCount = pageCount,
     pageCountCapped = pageCountCapped,
-    dateLabel = browseListDateLabel(lastModifiedMs),
+    dateLabel = releaseDate ?: browseListDateLabel(lastModifiedMs),
     readProgress = readProgress,
 )
+
+@Composable
+private fun plexListMetadata(metadata: PlexMetadata?): String {
+    if (metadata == null) return ""
+    return listOfNotNull(
+        metadata.resolution.takeIf { it.isNotEmpty() },
+        metadata.videoCodec.takeIf { it.isNotEmpty() },
+        metadata.audioCodec.takeIf { it.isNotEmpty() },
+        metadata.serverFileName.takeIf { it.isNotBlank() },
+    ).joinToString(BROWSE_LIST_SEP)
+}
 
 /** Same second line as a folder list row, including reading progress when known. */
 @Composable
@@ -463,7 +479,11 @@ sealed class BrowseCover {
     /** Local archive or document — first page via [ArchiveCoverCache] (ZIP/TAR, solid RAR/7z, PDF/EPUB). */
     data class LocalArchive(val archivePath: Path) : BrowseCover()
     data class Smb(val sourceId: Long, val remoteRelativeFile: String) : BrowseCover()
-    data class WebDav(val sourceId: Long, val remoteRelativeFile: String) : BrowseCover()
+    data class WebDav(
+        val sourceId: Long,
+        val remoteRelativeFile: String,
+        val browserSource: com.ehviewer.core.database.model.WebDavSourceEntity? = null,
+    ) : BrowseCover()
 
     /** Remote archive/document cover (ZIP/TAR stream, solid sequential page 0, or PDF/EPUB extract). */
     data class SmbArchive(val sourceId: Long, val remoteRelativeFile: String) : BrowseCover()
@@ -584,11 +604,13 @@ fun BrowseFavoriteTitle(
     name: String,
     favorited: Boolean,
     modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     // Inline star so PlaceholderVerticalAlign.TextCenter lines up with the
     // glyph center (not the taller line box that Row+CenterVertically uses).
     if (!favorited) {
-        Text(name, modifier = modifier, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(name, modifier = modifier, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = onTextLayout)
         return
     }
     val starId = "fav"
@@ -621,6 +643,8 @@ fun BrowseFavoriteTitle(
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         inlineContent = inline,
+        style = style,
+        onTextLayout = onTextLayout,
     )
 }
 
@@ -638,6 +662,7 @@ internal fun BrowseFolderListItem(
     trailingContent: (@Composable () -> Unit)? = null,
     verticalAlignment: Alignment.Vertical,
     leadHeight: Dp = GalleryGridDefaults.listLeadWidth(),
+    captionModifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
@@ -652,7 +677,7 @@ internal fun BrowseFolderListItem(
         ) {
             leadingContent()
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).then(captionModifier)) {
             ProvideTextStyle(MaterialTheme.typography.bodyLarge) {
                 headlineContent()
             }
@@ -805,6 +830,9 @@ fun BrowseDirectoryRow(
     overflow: BrowseOverflowActions? = null,
     /** Inline star after the name — same as Browse source list. */
     showFavoriteStar: Boolean = false,
+    plexMetadata: PlexMetadata? = null,
+    folderIcon: ImageVector = Icons.Default.Folder,
+    musicDetails: String? = null,
 ) {
     val name = name.safFolderLabel()
     val leadMod = GalleryGridDefaults.listLeadModifier(isGallery = false)
@@ -812,13 +840,18 @@ fun BrowseDirectoryRow(
     BrowseFolderListItem(
         headlineContent = { BrowseFavoriteTitle(name = name, favorited = showFavoriteStar) },
         supportingContent = {
+            if (!musicDetails.isNullOrBlank()) Text(musicDetails)
             Text(
                 browseListSupportingLine(
                     typeLabel = typeLabel,
                     sizeBytes = sizeBytes,
                     lastModifiedMs = lastModifiedMs,
+                    durationMs = plexMetadata?.durationMs,
+                    releaseDate = plexMetadata?.releaseDate,
                 ),
             )
+            val metadata = plexListMetadata(plexMetadata)
+            if (metadata.isNotEmpty()) Text(metadata)
         },
         // Same 56dp leading width as [BrowseFolderGalleryRow]. Thumbs off: folder icon only,
         // so [BrowseCoverThumb]'s fetch effect is not started.
@@ -840,7 +873,7 @@ fun BrowseDirectoryRow(
                     decodeSizePx = CoverThumb.listDecodePx(),
                     retryKey = thumbRetryKey,
                     allowRemoteFetch = allowRemoteFetch,
-                    placeholderIcon = Icons.Default.Folder,
+                    placeholderIcon = folderIcon,
                 )
             } else {
                 Box(
@@ -848,7 +881,7 @@ fun BrowseDirectoryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Default.Folder,
+                        folderIcon,
                         contentDescription = null,
                         modifier = Modifier.size(BrowseListLeadingIconSize),
                         tint = MaterialTheme.colorScheme.primary,
@@ -1017,7 +1050,11 @@ fun BrowseVideoRow(
     thumbRetryKey: Any? = null,
     typeLabel: String = browseFileExtensionLabel(fileName),
     showFileName: Boolean = false,
+    onCaptionClick: (() -> Unit)? = null,
+    plexMetadata: PlexMetadata? = null,
 ) {
+    val menu = if (onCaptionClick != null && overflow != null && folderSelectTap(overflow) == null) remember { mutableStateOf(false) } else null
+    val openMenu: (() -> Unit)? = menu?.let { { it.value = true } }
     val leadMod = GalleryGridDefaults.listLeadModifier(isGallery = false)
     val leadHeight = GalleryGridDefaults.listLeadHeight(isGallery = false)
     BrowseFolderListItem(
@@ -1029,8 +1066,12 @@ fun BrowseVideoRow(
                     typeLabel = typeLabel,
                     sizeBytes = sizeBytes,
                     lastModifiedMs = lastModifiedMs,
+                    durationMs = plexMetadata?.durationMs,
+                    releaseDate = plexMetadata?.releaseDate,
                 ),
             )
+            val metadata = plexListMetadata(plexMetadata)
+            if (metadata.isNotEmpty()) Text(metadata)
         },
         leadingContent = {
             BrowseVideoThumbnail(
@@ -1045,14 +1086,24 @@ fun BrowseVideoRow(
         },
         trailingContent = overflow?.let { actions ->
             {
-                BrowseItemOverflowButton(actions, BrowseOverflowPlacement.ListTrailing)
+                BrowseItemOverflowButton(actions, BrowseOverflowPlacement.ListTrailing, expandedState = menu)
             }
         },
         verticalAlignment = Alignment.Top,
         leadHeight = leadHeight,
+        captionModifier = if (menu == null) {
+            Modifier
+        } else {
+            Modifier.fillMaxWidth().combinedClickable(
+                interactionSource = null,
+                indication = null,
+                onClick = requireNotNull(onCaptionClick),
+                onLongClick = openMenu,
+            )
+        },
         modifier = modifier
             .fillMaxWidth()
-            .folderSelectClicks(overflow, onClick, onLongClick),
+            .folderSelectClicks(overflow, onClick, onLongClick ?: openMenu),
     )
 }
 
@@ -1176,8 +1227,40 @@ fun BrowseDirectoryGridItem(
     thumbRetryKey: Any? = null,
     allowRemoteFetch: Boolean = true,
     overflow: BrowseOverflowActions? = null,
+    folderIcon: ImageVector = Icons.Default.Folder,
+    captionBelow: Boolean = false,
+    musicDetails: String? = null,
+    itemCount: Int? = null,
 ) {
     val name = name.safFolderLabel()
+    if (captionBelow) {
+        BrowseGridCell(
+            name = name,
+            modifier = modifier,
+            onClick = onClick,
+            onLongClick = onLongClick,
+            overflow = overflow,
+            musicDetails = musicDetails,
+            thumb = {
+                Box(Modifier.fillMaxSize()) {
+                    BrowseCoverThumb(
+                        cover = if (showFolderThumb) cover else null,
+                        modifier = Modifier.fillMaxSize(),
+                        placeholderSize = BrowseGridPlaceholderIconSize,
+                        decodeSizePx = GalleryGridDefaults.gridDecodePx(),
+                        retryKey = thumbRetryKey,
+                        allowRemoteFetch = allowRemoteFetch,
+                        placeholderIcon = folderIcon,
+                    )
+                    FolderFavoriteBadge(showFavoriteStar)
+                    if (itemCount != null) {
+                        GridCountBadge(itemCount.toString(), Modifier.align(if (showFavoriteStar) Alignment.TopStart else Alignment.TopEnd))
+                    }
+                }
+            },
+        )
+        return
+    }
     val namePadH = GalleryGridDefaults.namePaddingH()
     val namePadBottom = GalleryGridDefaults.namePaddingBottom()
     val displayCover = cover.folderThumbDisplayCover()
@@ -1187,6 +1270,7 @@ fun BrowseDirectoryGridItem(
     val tap = folderSelectTap(overflow)
     val useCardStyle by Settings.gridCards.collectAsState()
     val aspectRatio = GalleryGridDefaults.cellAspectRatio(isGallery = false)
+    val captionLines = LocalBrowseCoverAspectRatio.current?.let(::fixedCaptionLines) ?: 2
     ElevatedCard(
         onClick = tap?.toggle ?: onClick,
         onLongClick = tap?.toggle ?: (onLongClick ?: onClick),
@@ -1220,7 +1304,7 @@ fun BrowseDirectoryGridItem(
                             decodeSizePx = GalleryGridDefaults.gridDecodePx(),
                             retryKey = thumbRetryKey,
                             allowRemoteFetch = allowRemoteFetch,
-                            placeholderIcon = Icons.Default.Folder,
+                            placeholderIcon = folderIcon,
                         )
                     }
                 }
@@ -1247,7 +1331,7 @@ fun BrowseDirectoryGridItem(
                         text = name,
                         color = captionColor,
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 2,
+                        maxLines = captionLines,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Start,
                         modifier = Modifier.weight(1f),
@@ -1271,7 +1355,7 @@ fun BrowseDirectoryGridItem(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Default.Folder,
+                            folderIcon,
                             contentDescription = null,
                             modifier = Modifier.size(BrowseGridPlaceholderIconSize),
                             tint = MaterialTheme.colorScheme.primary,
@@ -1287,7 +1371,7 @@ fun BrowseDirectoryGridItem(
                         Text(
                             text = name,
                             style = MaterialTheme.typography.labelMedium,
-                            maxLines = 2,
+                            maxLines = captionLines,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Start,
                             modifier = Modifier.weight(1f),
@@ -1467,14 +1551,16 @@ fun BrowseVideoGridItem(
     overflow: BrowseOverflowActions? = null,
     folderCover: BrowseCover? = null,
     thumbRetryKey: Any? = null,
+    onCaptionClick: (() -> Unit)? = null,
     badge: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     BrowseGridCell(
         name = name,
         onClick = onClick,
-        onLongClick = onLongClick ?: onClick,
+        onLongClick = onLongClick,
         modifier = modifier,
         overflow = overflow,
+        onCaptionClick = onCaptionClick,
         thumb = {
             BrowseVideoThumbnail(
                 thumbnailSource,
@@ -1639,13 +1725,17 @@ private fun BrowseGridCell(
     isGallery: Boolean = false,
     musicDetails: String? = null,
     onCaptionLongClick: (() -> Unit)? = null,
+    onCaptionClick: (() -> Unit)? = null,
 ) {
     if (Settings.gridCards.collectAsState().value) {
-        BrowseGridCellCard(name, onClick, thumb, modifier, onLongClick, overflow, highlighted, isGallery, musicDetails, onCaptionLongClick)
+        BrowseGridCellCard(
+            name, onClick, thumb, modifier, onLongClick, overflow, highlighted, isGallery, musicDetails, onCaptionLongClick, onCaptionClick,
+        )
         return
     }
-    val longClick = onLongClick ?: onClick
     val tap = folderSelectTap(overflow)
+    val menu = if (overflow != null && onCaptionClick != null && tap == null) remember { mutableStateOf(false) } else null
+    val longClick = onLongClick ?: menu?.let { { it.value = true } } ?: onClick
     // Same caption metrics as Library grid (GalleryGridDefaults).
     val namePadH = GalleryGridDefaults.namePaddingH()
     val captionGap = 6.dp
@@ -1680,7 +1770,18 @@ private fun BrowseGridCell(
                 .padding(horizontal = namePadH),
         ) {
             val libraryTap = LocalLibraryCaptionTap.current
-            if (overflow != null && tap == null && libraryTap != null) {
+            if (overflow != null && menu != null) {
+                BrowseItemOverflowButton(
+                    actions = overflow,
+                    placement = BrowseOverflowPlacement.GridBottomEnd,
+                    modifier = Modifier.fillMaxWidth(),
+                    triggerTapInsteadOfMenu = requireNotNull(onCaptionClick),
+                    expandedState = menu,
+                    triggerContent = { trigger ->
+                        GridCaption(name, musicDetails, isGallery, aspectRatio, TextAlign.Center, trigger.fillMaxWidth())
+                    },
+                )
+            } else if (overflow != null && tap == null && libraryTap != null) {
                 LibraryFileCaption(overflow, BrowseOverflowPlacement.GridBottomEnd, libraryTap, onClick) {
                     GridCaption(name, musicDetails, isGallery, aspectRatio, TextAlign.Center, it)
                 }
@@ -2100,7 +2201,7 @@ fun BrowseCoverThumb(
                 repeat(3) { attempt ->
                     try {
                         localPath = withIOContext {
-                            val source = WebDavRepository.load(cover.sourceId) ?: error("WebDAV source missing")
+                            val source = cover.browserSource ?: WebDavRepository.load(cover.sourceId) ?: error("WebDAV source missing")
                             val password = WebDavPasswordStore.get(cover.sourceId)
                             WebDavCache.ensureBrowseThumb(
                                 cover.sourceId,
@@ -2486,6 +2587,9 @@ enum class BrowseFolderSection {
     Music,
     Files,
     Playlists,
+    Series,
+    Artists,
+    Albums,
 }
 
 /** Collapsed folder Recent strip: one grid row, two list rows. */
@@ -2614,9 +2718,11 @@ private fun BrowseGridCellCard(
     isGallery: Boolean = false,
     musicDetails: String? = null,
     onCaptionLongClick: (() -> Unit)? = null,
+    onCaptionClick: (() -> Unit)? = null,
 ) {
-    val longClick = onLongClick ?: onClick
     val tap = folderSelectTap(overflow)
+    val menu = if (overflow != null && onCaptionClick != null && tap == null) remember { mutableStateOf(false) } else null
+    val longClick = onLongClick ?: menu?.let { { it.value = true } } ?: onClick
     // Same caption metrics as Library grid (GalleryGridDefaults).
     val aspectRatio = GalleryGridDefaults.cellAspectRatio(isGallery = isGallery)
     val nameHeight = GalleryGridDefaults.nameHeight()
@@ -2652,6 +2758,19 @@ private fun BrowseGridCellCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val libraryTap = LocalLibraryCaptionTap.current
+                    if (overflow != null && menu != null) {
+                        BrowseItemOverflowButton(
+                            actions = overflow,
+                            placement = BrowseOverflowPlacement.GridBottomEnd,
+                            modifier = Modifier.weight(1f),
+                            triggerTapInsteadOfMenu = requireNotNull(onCaptionClick),
+                            expandedState = menu,
+                            triggerContent = { trigger ->
+                                GridCaption(name, musicDetails, isGallery, aspectRatio, TextAlign.Start, trigger.fillMaxWidth())
+                            },
+                        )
+                        return@Row
+                    }
                     if (overflow != null && tap == null && libraryTap != null) {
                         LibraryFileCaption(overflow, BrowseOverflowPlacement.GridBottomEnd, libraryTap, onClick) {
                             GridCaption(name, musicDetails, isGallery, aspectRatio, TextAlign.Start, it)
@@ -2681,11 +2800,20 @@ private fun BrowseGridCellCard(
     }
 }
 
+internal val LocalCatalogCaption = androidx.compose.runtime.compositionLocalOf<com.hippo.ehviewer.library.CatalogCaption?> { null }
+
 @Composable
 private fun GridCaption(name: String, details: String?, isGallery: Boolean, aspectRatio: Float, align: TextAlign, modifier: Modifier) {
+    val catalog = LocalCatalogCaption.current
+    if (catalog != null) {
+        val preference = if (catalog.movie) Settings.movieCaptionMode else Settings.ebookCaptionMode
+        MusicGridCaption(catalog.title, catalog.details, align, modifier, MusicCaptionMode.fromPref(preference.collectAsState().value))
+        return
+    }
     val style = MaterialTheme.typography.labelMedium
     if (details == null) {
-        Text(name, modifier, style = style, maxLines = gridCaptionMaxLines(name, isGallery, aspectRatio), overflow = TextOverflow.Ellipsis, textAlign = align)
+        val lines = if (LocalBrowseCoverAspectRatio.current != null && aspectRatio < 1f) 3 else gridCaptionMaxLines(name, isGallery, aspectRatio)
+        Text(name, modifier, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis, textAlign = align)
         return
     }
     MusicGridCaption(name, details, align, modifier)
@@ -2707,7 +2835,6 @@ internal fun MusicGridCaption(
             name,
             if (mode.titleLines == 1) scrolling else fixed,
             style = style,
-            minLines = if (mode == MusicCaptionMode.ThreeLines) 2 else 1,
             maxLines = mode.titleLines,
             overflow = if (mode.titleLines == 1) TextOverflow.Clip else TextOverflow.Ellipsis,
             textAlign = align,

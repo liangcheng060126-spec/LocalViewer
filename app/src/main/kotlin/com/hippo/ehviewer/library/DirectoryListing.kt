@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.library
 
 import java.util.Locale
+import kotlinx.serialization.Serializable
 import okio.Path
 
 /**
@@ -109,6 +110,7 @@ sealed interface BrowseEntry : BrowseVisibility {
         /** True when the folder contains only DVD video files (.vob/.ifo/.bup, with at least one .vob). */
         val isDvdFolder: Boolean = false,
         val music: IndexedAlbums? = null,
+        val comicCandidates: List<ComicCandidate> = emptyList(),
     ) : BrowseEntry
 
     data class FolderGallery(
@@ -235,6 +237,8 @@ data class RemoteChild(
     val readOnly: Boolean = false,
     /** MediaStore MIME when known; browse video tags can use video MIME without an extension. */
     val mimeType: String? = null,
+    val mediaEntry: BrowseEntryRemote? = null,
+    val createdAtMs: Long = 0L,
 )
 
 /**
@@ -327,7 +331,74 @@ internal fun List<RemoteChild>.remoteFileAttrs(fileName: String): Pair<Long, Lon
     return child.size to child.lastModifiedMs
 }
 
+@Serializable
+data class CatalogCaption(
+    val title: String,
+    val details: String,
+    val movie: Boolean = false,
+    val poster: Boolean = false,
+    val music: CatalogMusic? = null,
+    val musicAlbum: Boolean = false,
+    val musicArtist: Boolean = false,
+    val albumCount: Int? = null,
+    val trackCount: Int? = null,
+    val genres: List<String> = emptyList(),
+    val relations: ServerItemRelations? = null,
+    val artworkPath: String? = null,
+)
+
+@Serializable
+data class ServerItemRelations(
+    val showId: String = "",
+    val showName: String = "",
+    val seasonId: String = "",
+    val seasonName: String = "",
+    val albumId: String = "",
+    val albumName: String = "",
+    val artistIds: List<String> = emptyList(),
+    val artistName: String = "",
+)
+
+@Serializable
+data class CatalogMusic(
+    val artist: String,
+    val album: String,
+    val albumArtist: String,
+    val number: Int?,
+    val disc: Int?,
+    val year: String,
+    val durationMs: Long,
+    val path: String,
+)
+
+@Serializable
+data class PlexMetadata(
+    val lastViewedAtMs: Long = 0L,
+    val addedAtMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val viewOffsetMs: Long = 0L,
+    val resolution: String = "",
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+    val serverPath: String = "",
+    val releaseDate: String = "",
+    val genres: List<String> = emptyList(),
+    val libraryId: String = "",
+) {
+    val serverFileName: String get() = serverPath.substringAfterLast('/').substringAfterLast('\\')
+}
+
+// Server paths are searchable metadata only. Never use them to construct playback URLs.
+internal fun String.mediaFilePath(): String = takeUnless { "://" in it }.orEmpty()
+
+enum class MediaLibrary { Movie, TV, Music, Video, Photo }
+
+enum class PlexKind { Movie, Show, Season, Episode, Collection, Video }
+
 sealed interface BrowseEntryRemote : BrowseVisibility {
+    val addedAtMs: Long get() = 0L
+    val plexKind: PlexKind? get() = null
+    val caption: CatalogCaption? get() = null
     val name: String
 
     /**
@@ -387,6 +458,12 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         /** True when the folder contains only DVD video files (.vob/.ifo/.bup, with at least one .vob). */
         val isDvdFolder: Boolean = false,
         val music: IndexedAlbums? = null,
+        val comicCandidates: List<ComicCandidate> = emptyList(),
+        override val plexKind: PlexKind? = null,
+        override val caption: CatalogCaption? = null,
+        val plexMetadata: PlexMetadata? = null,
+        override val addedAtMs: Long = plexMetadata?.addedAtMs ?: 0L,
+        val library: MediaLibrary? = null,
     ) : BrowseEntryRemote
 
     data class FolderGallery(
@@ -402,6 +479,7 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         override val hidden: Boolean = false,
         override val manualHidden: Boolean = false,
         override val virtual: Boolean = false,
+        override val caption: CatalogCaption? = null,
     ) : BrowseEntryRemote
 
     data class ArchiveGallery(
@@ -415,6 +493,8 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         override val hidden: Boolean = false,
         override val manualHidden: Boolean = false,
         override val virtual: Boolean = false,
+        override val caption: CatalogCaption? = null,
+        override val addedAtMs: Long = 0L,
     ) : BrowseEntryRemote
 
     /**
@@ -430,6 +510,10 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         override val hidden: Boolean = false,
         override val manualHidden: Boolean = false,
         override val virtual: Boolean = false,
+        override val plexKind: PlexKind? = null,
+        override val caption: CatalogCaption? = null,
+        val plexMetadata: PlexMetadata? = null,
+        override val addedAtMs: Long = plexMetadata?.addedAtMs ?: 0L,
     ) : BrowseEntryRemote
 
     data class RegularFile(
@@ -441,6 +525,8 @@ sealed interface BrowseEntryRemote : BrowseVisibility {
         override val manualHidden: Boolean = false,
         override val virtual: Boolean = false,
         val promotedMusic: PromotedMusic? = null,
+        override val caption: CatalogCaption? = null,
+        override val addedAtMs: Long = 0L,
     ) : BrowseEntryRemote
 }
 
@@ -1129,6 +1215,7 @@ fun replaceSlimDirectFilesFromLive(
                         archives += entry.copy(
                             size = live.size,
                             lastModifiedMs = live.lastModifiedMs,
+                            addedAtMs = live.createdAtMs.takeIf { it > 0 } ?: entry.addedAtMs,
                             hidden = live.hidden || isDotHiddenName(entry.fileName),
                             pageCount = if (live.size == entry.size) {
                                 entry.pageCount
@@ -1150,6 +1237,7 @@ fun replaceSlimDirectFilesFromLive(
                         videos += entry.copy(
                             size = live.size,
                             lastModifiedMs = live.lastModifiedMs,
+                            addedAtMs = live.createdAtMs.takeIf { it > 0 } ?: entry.addedAtMs,
                             hidden = live.hidden || isDotHiddenName(path),
                         )
                     }
@@ -1166,6 +1254,7 @@ fun replaceSlimDirectFilesFromLive(
                         regularFiles += entry.copy(
                             size = live.size,
                             lastModifiedMs = live.lastModifiedMs,
+                            addedAtMs = live.createdAtMs.takeIf { it > 0 } ?: entry.addedAtMs,
                             hidden = live.hidden || isDotHiddenName(path),
                         )
                     }
@@ -1199,6 +1288,7 @@ fun replaceSlimDirectFilesFromLive(
             name = img.name,
             size = img.size,
             lastModifiedMs = img.lastModifiedMs,
+            addedAtMs = img.createdAtMs,
             hidden = img.hidden || isDotHiddenName(img.name),
         )
     }
@@ -1869,6 +1959,7 @@ fun classifyRemoteListingWithPeeks(
                     name = e.name,
                     size = e.size,
                     lastModifiedMs = e.lastModifiedMs,
+                    addedAtMs = e.createdAtMs,
                     hidden = fileHidden,
                 )
             }
@@ -1878,6 +1969,7 @@ fun classifyRemoteListingWithPeeks(
                     fileName = e.name,
                     size = e.size,
                     lastModifiedMs = e.lastModifiedMs,
+                    addedAtMs = e.createdAtMs,
                     hidden = e.hidden || isDotHiddenName(e.name),
                 )
             e.name.endsWith(".iso", true) || isBrowseVideoEntry(e.name, e.mimeType) ->
@@ -1885,6 +1977,7 @@ fun classifyRemoteListingWithPeeks(
                     name = e.name,
                     size = e.size,
                     lastModifiedMs = e.lastModifiedMs,
+                    addedAtMs = e.createdAtMs,
                     hidden = e.hidden || isDotHiddenName(e.name),
                 )
             isVideoFileName(e.name) ->
@@ -1893,6 +1986,7 @@ fun classifyRemoteListingWithPeeks(
                     name = e.name,
                     size = e.size,
                     lastModifiedMs = e.lastModifiedMs,
+                    addedAtMs = e.createdAtMs,
                     hidden = e.hidden || isDotHiddenName(e.name),
                 )
             else ->
@@ -1900,6 +1994,7 @@ fun classifyRemoteListingWithPeeks(
                     name = e.name,
                     size = e.size,
                     lastModifiedMs = e.lastModifiedMs,
+                    addedAtMs = e.createdAtMs,
                     hidden = e.hidden || isDotHiddenName(e.name),
                 )
         }
@@ -1919,7 +2014,10 @@ fun classifyRemoteListingWithPeeks(
         val directory = dirs[i]
         if (directory.virtual) continue
         val children = childPeeks[directory.relativeName] ?: continue
-        dirs[i] = directory.copy(music = indexAlbums(children, directory.relativeName, grandPeeks))
+        dirs[i] = directory.copy(
+            music = indexAlbums(children, directory.relativeName, grandPeeks),
+            comicCandidates = comicCandidates(children, directory.relativeName, grandPeeks),
+        )
     }
     markFullyPromotedFolders(dirs, leafGalleries, videos, childPeeks, grandPeeks)
     markDvdFolders(dirs, childPeeks, grandPeeks)

@@ -159,6 +159,24 @@ class MusicFolderTest {
     }
 
     @Test
+    fun lastOpenedMovesAlbumsWithoutReorderingTheirTracks() {
+        val songs = (1..13).associateWith { track("$it.mp3") }
+        val albums = listOf(listOf(1, 2), listOf(3, 4)) + (5..13).map { listOf(it) }
+        fun folder(rows: List<List<Int>>) = MusicFolder(
+            songs,
+            rows,
+            enabled = true,
+            grouped = true,
+            scanOnPlay = false,
+            lastOpened = mapOf(4 to 100L, 1 to 50L),
+        )
+        assertEquals(albums.dropLast(1), folder(albums.dropLast(1)).rows)
+        val ordered = listOf(albums[1], albums[0]) + albums.drop(2)
+        assertEquals(ordered, folder(albums).rows)
+        assertEquals(ordered.flatten().map(songs::getValue), folder(albums).queue)
+    }
+
+    @Test
     fun tagSortPreservesTrackOrderAndNextFollowsDisplayedAlbums() = runBlocking {
         val songs = (1..5).associateWith { track("$it.mp3") }
         fun sorted(order: Int) = MusicFolder(

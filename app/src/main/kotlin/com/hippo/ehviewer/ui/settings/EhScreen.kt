@@ -132,18 +132,24 @@ fun AnimatedVisibilityScope.EhScreen(navigator: DestinationsNavigator) = Screen(
                     state = Settings.listThumbSize.asMutableState(),
                 )
             }
-            IntSliderPreference(
-                maxValue = Settings.GRID_CELL_MAX_DP,
-                minValue = Settings.GRID_CELL_MIN_DP,
-                step = (Settings.GRID_CELL_MAX_DP - Settings.GRID_CELL_MIN_DP) / Settings.GRID_CELL_STEP_DP - 1,
-                title = stringResource(id = R.string.settings_eh_thumb_columns),
-                state = Settings.gridCellSize.asMutableState(),
-            )
+            GridCellSizePreference()
             SimpleMenuPreferenceInt(
                 title = stringResource(id = R.string.settings_square_grid),
                 entry = com.hippo.ehviewer.R.array.square_grid_entries,
                 entryValueRes = com.hippo.ehviewer.R.array.square_grid_values,
                 state = Settings.squareGrid.asMutableState(),
+            )
+            val gallerySorting = Settings.gallerySorting.asMutableState()
+            val galleryOptions = mapOf(
+                0 to stringResource(R.string.browse_mode_auto),
+                1 to stringResource(R.string.library_sort_name),
+                2 to stringResource(R.string.library_sort_date),
+            )
+            DropdownListPreference(
+                state = gallerySorting,
+                items = galleryOptions,
+                title = { Text(stringResource(R.string.pref_reader_gallery_sorting)) },
+                summary = { Text(galleryOptions[gallerySorting.value] ?: galleryOptions.getValue(0)) },
             )
             SimpleMenuPreferenceInt(
                 title = stringResource(R.string.settings_grid_caption_mode),
@@ -159,9 +165,21 @@ fun AnimatedVisibilityScope.EhScreen(navigator: DestinationsNavigator) = Screen(
             )
             SimpleMenuPreferenceInt(
                 title = stringResource(R.string.settings_book_caption_mode),
-                entry = com.hippo.ehviewer.R.array.caption_mode_entries,
-                entryValueRes = com.hippo.ehviewer.R.array.caption_mode_values,
+                entry = com.hippo.ehviewer.R.array.book_caption_mode_entries,
+                entryValueRes = com.hippo.ehviewer.R.array.book_caption_mode_values,
                 state = Settings.bookCaptionMode.asMutableState(),
+            )
+            SimpleMenuPreferenceInt(
+                title = stringResource(R.string.settings_ebook_caption_mode),
+                entry = com.hippo.ehviewer.R.array.metadata_caption_mode_entries,
+                entryValueRes = com.hippo.ehviewer.R.array.metadata_caption_mode_values,
+                state = Settings.ebookCaptionMode.asMutableState(),
+            )
+            SimpleMenuPreferenceInt(
+                title = stringResource(R.string.settings_movie_caption_mode),
+                entry = com.hippo.ehviewer.R.array.metadata_caption_mode_entries,
+                entryValueRes = com.hippo.ehviewer.R.array.metadata_caption_mode_values,
+                state = Settings.movieCaptionMode.asMutableState(),
             )
             SwitchPreference(
                 title = stringResource(R.string.settings_folder_only_captions),

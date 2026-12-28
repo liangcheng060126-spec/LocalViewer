@@ -49,6 +49,8 @@ class WebDavArchiveByteSource(
      */
     readahead: Boolean = true,
     readTimeoutMs: Long? = null,
+    playback: Boolean = false,
+    negotiatePlexPlayback: Boolean = false,
 ) : ArchiveByteSource {
     private val inner: ArchiveByteSource = run {
         val zipMember = ZipAsDirListing.zipMemberPath(remoteRelativeFile)
@@ -65,6 +67,7 @@ class WebDavArchiveByteSource(
                     stickySession = stickySession,
                     readahead = readahead,
                     readTimeoutMs = readTimeoutMs,
+                    playback = playback,
                 )
             }
         } else {
@@ -75,6 +78,8 @@ class WebDavArchiveByteSource(
                 stickySession,
                 knownSize,
                 readTimeoutMs,
+                playback,
+                negotiatePlexPlayback,
             )
             if (readahead) {
                 ReadAheadArchiveByteSource(
@@ -111,8 +116,15 @@ private class RawWebDavArchiveByteSource(
     private val stickySession: Boolean = false,
     knownSize: Long = -1L,
     private val readTimeoutMs: Long? = null,
+    private val playback: Boolean = false,
+    negotiatePlexPlayback: Boolean = false,
 ) : ArchiveByteSource {
     private val remote = RemoteArchiveOpen.normalizeRemoteRelative(remoteRelativeFile)
+    private val directPlay = if (negotiatePlexPlayback && source.isPlex) {
+        com.hippo.ehviewer.library.ServerLocation.parse(remote)?.takeIf { it.service == "p" }?.let(::PlexDirectPlay)
+    } else {
+        null
+    }
 
     /** Cached size; ≤0 means unknown. AtomicLong avoids identity-equality issues with Long boxes. */
     private val sizeBytes = AtomicLong(if (knownSize > 0L) knownSize else 0L)
@@ -165,17 +177,21 @@ private class RawWebDavArchiveByteSource(
     private fun resolveSizeWithRetry(): Long? = try {
         withTrackedJob {
             var last: Long? = null
-            repeat(SIZE_ATTEMPTS) { attempt ->
+            val attempts = if (playback && source.isMediaServer) 1 else SIZE_ATTEMPTS
+            repeat(attempts) { attempt ->
                 if (closed.get()) return@withTrackedJob null
-                val size = WebDavClient.fileSizeOrNull(source, password, remote, sticky = stickySession)
+                val size = WebDavClient.fileSizeOrNull(source, password, remote, sticky = stickySession, playback = playback, directPlay = directPlay)
                 last = size
                 if (size != null && size > 0L) return@withTrackedJob size
-                if (attempt < SIZE_ATTEMPTS - 1) {
+                if (attempt < attempts - 1) {
                     delay(SIZE_BACKOFF_MS * (attempt + 1))
                 }
             }
             last?.takeIf { it > 0L }
         }
+    } catch (e: MediaServerHttpError) {
+        if (playback) throw e
+        null
     } catch (e: Throwable) {
         if (closed.get()) {
             Thread.interrupted()
@@ -206,6 +222,9 @@ private class RawWebDavArchiveByteSource(
                     toRead,
                     sticky = stickySession,
                     readTimeoutMs = readTimeoutMs,
+                    playback = playback,
+                    expectedSize = fileSize,
+                    directPlay = directPlay,
                 )
             }
         } catch (e: RemoteRangeNotSupportedException) {
@@ -216,8 +235,10 @@ private class RawWebDavArchiveByteSource(
                 Thread.interrupted()
                 return -1
             }
+            if (playback && e is MediaServerHttpError) throw e
             // Stop the obsolete offset on seek instead of making the video window retry it.
             rethrowWebDavArchiveCancellation(e)
+            if (playback && source.isMediaServer && e is Exception) throw MediaServerReadError(e)
             logcat("WebDavArchive", e)
             -1
         }
@@ -259,6 +280,9 @@ private class RawWebDavArchiveByteSource(
         const val FAIL_FAST_MS = 1_500L
     }
 }
+
+/** Retain the server read failure through the playback buffer. */
+internal class MediaServerReadError(cause: Exception) : IOException(cause.message, cause)
 
 /** Preserve the video reader's abort signal, including cancellation wrapped by transport code. */
 internal fun rethrowWebDavArchiveCancellation(error: Throwable) {

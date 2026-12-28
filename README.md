@@ -4,7 +4,7 @@
 
 在手机上看漫画、读 TXT 和 PDF。轻点翻页区就能翻页，长按让书页自动前进。图片和小说分别记住阅读方式，切换书籍时不用重新调。
 
-**开发版本 1.14.25.2（尚未发布）** · Android 12 及以上 · ARM64 · 基于 [LocalViewer 1.14.25](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.25) 的社区分支。
+**开发版本 1.14.28.1（尚未发布）** · Android 12 及以上 · ARM64 · 基于 [LocalViewer 1.14.28](https://github.com/zmz125000/LocalViewer/releases/tag/1.14.28) 的社区分支。
 
 ## 上手试试
 
@@ -35,6 +35,8 @@
 此处提供 default 版，内置 AList、OpenList 或 EasyTier 的版本由上游单独分发。
 
 1.14.25.2 额外同步上游 `4cb786ab` 的网络播放重试（最长三分钟），恢复未设置双击动作时的即时翻页默认值，并要求更新 APK 的文件名版本与发布 tag 一致。原生库仍对应 1.14.25；需要新 JNI 接口的未发布 HDR 更新尚未合入。详见 `RELEASE-1.14.25.2.md`。
+
+1.14.28.1 合入正式 1.14.28（`366e3ad8db54e4e9573f6d66cfb055923c9db5e9`）相对 1.14.25 的 134 个提交：Plex / Emby / Jellyfin / Navidrome / OPDS 目录、`ComicInfo.xml` 章节、图库排序与 FFmpeg 9.1。补齐只读目录单项和混合多选的文件操作权限，保留读取、下载与另存。定制四段版本号为 `1.14.28.1`，versionCode 为 `55`。本轮不合入正式 tag 之后的未发版提交；验收范围与已知限制见 `RELEASE-1.14.28.1.md`。
 
 ## 安装和更新
 

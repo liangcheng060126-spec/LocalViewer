@@ -40,7 +40,7 @@ import kotlinx.coroutines.flow.map
 @Stable
 @Composable
 inline fun <R, T> PrefDelegate<T>.collectAsState(crossinline transform: @DisallowComposableCalls (T) -> R): State<R> {
-    val flow = remember { valueFlow().map { transform(it) } }
+    val flow = remember(this) { valueFlow().map { transform(it) } }
     val init = value
     return flow.collectAsState(transform(init))
 }
@@ -48,7 +48,7 @@ inline fun <R, T> PrefDelegate<T>.collectAsState(crossinline transform: @Disallo
 @Stable
 @Composable
 fun <T> PrefDelegate<T>.collectAsState(): State<T> {
-    val flow = remember { valueFlow() }
+    val flow = remember(this) { valueFlow() }
     val init = value
     return flow.collectAsState(init)
 }
@@ -114,12 +114,12 @@ object Settings : DataStorePreferences(null) {
     val theme = intPref("theme_2", -1).observed(::updateWhenThemeChanges)
 
     /** 0 = Android dynamic colors; positive values select built-in palettes. */
-    val colorPalette = intPref("color_palette", 0)
+    val colorPalette = intPref("color_palette", 22) // Charcoal Mint
 
     /** -1 follows [colorPalette]; 0 uses dynamic dark colors; positive values select a dark palette. */
-    val darkColorPalette = intPref("dark_color_palette", -1)
+    val darkColorPalette = intPref("dark_color_palette", 21) // Glacier Mist
     val defaultBackgroundColor = boolPref("default_background_color", false)
-    val colorfulDarkTheme = boolPref("colorful_dark_theme", false).observed(::updateWhenColorfulDarkThemeChanges)
+    val colorfulDarkTheme = boolPref("colorful_dark_theme", true).observed(::updateWhenColorfulDarkThemeChanges)
     val gridCards = boolPref("grid_cards", false)
     val blackDarkTheme = boolPref("black_dark_theme", false)
     val harmonizeCategoryColor = boolPref("harmonize_category_color", true)
@@ -147,19 +147,16 @@ object Settings : DataStorePreferences(null) {
      * Default ascending (A→Z / oldest→newest / smallest→largest).
      */
     val browseSortAscending = boolPref("browse_sort_ascending", true)
+    val browseSortDirections = stringSetPref("browse_sort_directions", emptySet())
+    internal val serverLibrarySorts = stringSetPref("server_library_sorts", emptySet())
+    val serverFolderSort = intPref("server_folder_sort", 0)
 
-    /**
-     * Folder-view Recent section. On (default): show items in the current directory
-     * that have a history row, one grid row or two list rows until the header is tapped.
-     * Off: hide that section. Empty history also hides it.
-     */
+    // Use the legacy toggle until a global Browse mode is selected.
     val browseRecentOpen = boolPref("browse_recent_open", true)
+    val browseLastOpened = intPref("browse_last_opened", -1)
+    val serverLastOpened = intPref("server_last_opened", 1)
 
-    /**
-     * Long-press of the folder Last opened toggle. Default for a folder you just opened.
-     * On (lock): Recent starts with every item. Off (default, tick): Recent starts at one grid row or two list rows.
-     * Tapping the header changes only the folder you are in.
-     */
+    // Default expansion for Recents and server previews.
     val browseRecentExpanded = boolPref("browse_recent_expanded", false)
 
     /**
@@ -214,7 +211,7 @@ object Settings : DataStorePreferences(null) {
     val useMedia3Player = boolPref("use_media3_player_v2", true)
     val media3KeepScreenOnMode = intPref("media3_keep_screen_on_mode", KeepScreenOnMode.ON.prefValue)
     val media3HoldSpeedPercent = intPref("media3_hold_speed_percent", 200)
-    internal val media3AutoDeinterlace = boolPref("media3_auto_deinterlace", false)
+    internal val media3AutoDeinterlace = boolPref("media3_auto_deinterlace", true)
     val media3FastSeeking = boolPref("media3_fast_seeking", true)
     val media3SkipUnsupportedFormats = boolPref("media3_skip_unsupported_formats", true)
 
@@ -426,10 +423,13 @@ object Settings : DataStorePreferences(null) {
      * 2 = All (square 1:1 for everything, default).
      */
     val squareGrid = intPref("square_grid", 2)
+    internal fun serverSquareCover(folderKey: String) = boolPref("server_square_cover_$folderKey", false)
     val gridCaptionMode = intPref("grid_caption_mode", 2)
     val folderOnlyCaptions = boolPref("folder_only_captions", true)
     val musicReuseAlbumCover = boolPref("music_reuse_album_cover", true)
     val musicCaptionMode = intPref("music_caption_mode_2", 3)
+    val ebookCaptionMode = intPref("ebook_caption_mode", 1)
+    val movieCaptionMode = intPref("movie_caption_mode", 1)
     val bookCaptionMode = intPref("book_caption_mode", 3)
 
     val enableFileDeletion = boolPref("enable_file_deletion", true)
@@ -556,6 +556,9 @@ object Settings : DataStorePreferences(null) {
      */
     val persistBrowseModes = stringSetPref("persist_browse_modes", emptySet())
 
+    val persistBrowseSorts = stringSetPref("persist_browse_sorts", emptySet())
+    val gallerySorting = intPref("gallery_sorting", 0)
+
     /** Per-folder List (0) and Grid (1) locks, inherited by descendants. */
     val persistBrowseLayouts = stringSetPref("persist_browse_layouts", emptySet())
 
@@ -637,6 +640,7 @@ object Settings : DataStorePreferences(null) {
 
     /** Show the connected SMB address and a short reason when a connection fails. */
     val smbConnectionNotices = boolPref("smb_connection_notices", false)
+    val plexConnectionNotices = boolPref("plex_connection_notices", false)
     val downloadDelay = intPref("download_delay_3", 1000)
     val timeoutSpeed = intPref("timeout_speed_level", 6)
 
@@ -698,6 +702,11 @@ object Settings : DataStorePreferences(null) {
      * Master history switch. When false, nothing is written and Privacy toggle clears
      * existing rows + device search history. Nested file/gallery prefs only apply when on.
      */
+    val fetchPlexMusicHistory = boolPref("fetch_plex_music_history", true)
+    val syncMusicHistory = boolPref("sync_music_history", true)
+    val allowImplicitHttpConnections = boolPref("allow_implicit_http_connections", false)
+    val fetchHistoryPosters = boolPref("fetch_history_posters", true)
+    val syncMediaHistory = boolPref("sync_media_history", true)
     val saveHistory = boolPref("save_history", true)
 
     /** Storage-specific history gates, applied in addition to master and file-type switches. */
@@ -809,6 +818,8 @@ object Settings : DataStorePreferences(null) {
     val librarySortMode = intPref("library_sort_mode", 1)
     internal val libraryStartupMode = intPref("library_startup_mode", 0)
     internal val libraryLastMusic = boolPref("library_last_music", false)
+    internal val libraryShowMedia = boolPref("library_show_media", false)
+    internal val libraryMediaExpanded = boolPref("library_media_expanded", false)
     internal val libraryShowPhoto = boolPref("library_show_photo", false)
     internal val libraryPhotoExpanded = boolPref("library_photo_expanded", false)
     internal val libraryShowVideo = boolPref("library_show_video", false)
@@ -877,6 +888,7 @@ object Settings : DataStorePreferences(null) {
      * Lives in app data, not [android.content.Context.getCacheDir]. Default off.
      * Turning this off deletes existing markers.
      */
+    val savePlexMarkers = boolPref("save_plex_markers", true).observed(::updateWhenSavePlexMarkersChanges)
     val saveFileMarkers = boolPref("save_file_markers", false).observed(::updateWhenSaveFileMarkersChanges)
 
     // Advanced
@@ -908,6 +920,8 @@ object Settings : DataStorePreferences(null) {
      * WebDAV parallel page / Range GET fan-out (Advanced). Default: 4.
      */
     val webDavDownloadSlots = intPref("webdav_download_slots", 4)
+    val alistWebDavConcurrentListing = intPref("alist_webdav_concurrent_listing", 3)
+    val alistWebDavDownloadSlots = intPref("alist_webdav_download_slots", 2)
 
     /**
      * WebDAV: trust any TLS certificate / skip hostname verify (self-signed LAN HTTPS).
@@ -1235,14 +1249,11 @@ object Settings : DataStorePreferences(null) {
     const val MEDIA3_SKIV_PIECEWISE_WCG = 4
     const val MEDIA3_MPCVR = 5
     const val MEDIA3_MPCVR_WCG = 6
-    const val MEDIA3_SKIV_AUTO = 7
-    const val MEDIA3_SKIV_AUTO_WCG = 8
     val media3HdrToneMapping = intPref("media3_hdr_tone_mapping", MEDIA3_HDR)
 
     fun media3SdrFallback(mode: Int): Int = when (mode) {
         MEDIA3_SKIV_WCG -> MEDIA3_SKIV
         MEDIA3_SKIV_PIECEWISE_WCG -> MEDIA3_SKIV_PIECEWISE
-        MEDIA3_SKIV_AUTO_WCG -> MEDIA3_SKIV_AUTO
         MEDIA3_MPCVR_WCG -> MEDIA3_MPCVR
         else -> mode
     }
@@ -1258,6 +1269,8 @@ object Settings : DataStorePreferences(null) {
     const val MEDIA3_AUDIO_NIGHT = 5
     const val MEDIA3_AUDIO_MONO = 6
     const val MEDIA3_AUDIO_USB_DIRECT = 7
+    const val MEDIA3_AUDIO_STEREO_CENTER = 8
+    const val MEDIA3_AUDIO_STEREO_BOOST = 9
 
     /** In-app video audio output: original, device layout, stereo, or encoded passthrough. */
     val media3AudioDownmixing = intPref("media3_audio_downmixing", MEDIA3_AUDIO_DEVICE)
@@ -1269,6 +1282,8 @@ object Settings : DataStorePreferences(null) {
     internal val media3PlaybackMode = intPref("media3_playback_mode", 0)
     internal val media3RotateMode = intPref("media3_rotate_mode", 0)
     internal val media3VideoLoopMode = intPref("media3_video_end_mode", 3)
+
+    internal fun media3VideoAspectRatio(videoId: Long, clipStart: Long?) = intPref("media3_video_aspect_ratio_${videoId}_${clipStart ?: "full"}", 0)
 
     internal fun resetReaderGeneral(isDocument: Boolean, isPdfReader: Boolean) = edit { prefs ->
         prefs.remove(if (isDocument) ebookTheme else readerTheme)

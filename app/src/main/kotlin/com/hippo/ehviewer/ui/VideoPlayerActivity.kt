@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.StrictMode
 import android.provider.Settings as AndroidSettings
 import android.util.Log
 import android.util.Rational
@@ -29,6 +30,7 @@ import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.ImageButton
 import android.widget.ListView
+import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -53,17 +55,22 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ExoTimeoutException
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.ehviewer.core.database.model.ProgressInfo
 import com.ehviewer.core.i18n.R as I18nR
 import com.ehviewer.core.preferences.MutableSnapshot
+import com.ehviewer.core.preferences.PrefDelegate
 import com.ehviewer.core.util.logcat
 import com.ehviewer.core.util.withIOContext
 import com.ehviewer.core.util.withNonCancellableContext
@@ -71,13 +78,18 @@ import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.image.hdr.StillExportTarget
+import com.hippo.ehviewer.library.ArchiveByteSource
+import com.hippo.ehviewer.library.ServerLocation
 import com.hippo.ehviewer.library.isMedia3UnsupportedVideoFileName
+import com.hippo.ehviewer.library.stableGalleryId
 import com.hippo.ehviewer.provider.StreamDocumentProvider
 import com.hippo.ehviewer.provider.StreamDocumentRegistry
 import com.hippo.ehviewer.ui.music.UsbDirectProcessor
 import com.hippo.ehviewer.ui.music.usbAudioDevice
 import com.hippo.ehviewer.ui.player.CurrentNetworkVideoPlay
+import com.hippo.ehviewer.ui.player.DISC_FOLDER_TAG
 import com.hippo.ehviewer.ui.player.DeinterlaceMode
+import com.hippo.ehviewer.ui.player.DiscMember
 import com.hippo.ehviewer.ui.player.DiscOpener
 import com.hippo.ehviewer.ui.player.DiscPlaylist
 import com.hippo.ehviewer.ui.player.FieldOrder
@@ -87,11 +99,16 @@ import com.hippo.ehviewer.ui.player.Media3AudioBoostProcessor
 import com.hippo.ehviewer.ui.player.Media3AudioRenderersFactory
 import com.hippo.ehviewer.ui.player.Media3SubtitleParserFactory
 import com.hippo.ehviewer.ui.player.NetworkPlaybackRetry
+import com.hippo.ehviewer.ui.player.PLEX_SEASON_TAG
+import com.hippo.ehviewer.ui.player.PlexPlaybackDataSource
+import com.hippo.ehviewer.ui.player.PlexSeason
 import com.hippo.ehviewer.ui.player.PreparedInternalVideo
 import com.hippo.ehviewer.ui.player.SeekPlayerView
+import com.hippo.ehviewer.ui.player.ServerSubtitleSource
 import com.hippo.ehviewer.ui.player.SiblingTrackChoice
 import com.hippo.ehviewer.ui.player.StreamDocDataSource
 import com.hippo.ehviewer.ui.player.VideoChapter
+import com.hippo.ehviewer.ui.player.VideoHistoryEntry
 import com.hippo.ehviewer.ui.player.VideoHistoryRows
 import com.hippo.ehviewer.ui.player.VideoLevelAdjustment
 import com.hippo.ehviewer.ui.player.VideoLevelControl
@@ -100,11 +117,16 @@ import com.hippo.ehviewer.ui.player.VideoScrubTimeBar
 import com.hippo.ehviewer.ui.player.adjacentChapter
 import com.hippo.ehviewer.ui.player.applyVideoSubtitleDefault
 import com.hippo.ehviewer.ui.player.audioBoostFolder
+import com.hippo.ehviewer.ui.player.cachedSubtitleSource
 import com.hippo.ehviewer.ui.player.discPlaylist
+import com.hippo.ehviewer.ui.player.folderPlaylist
 import com.hippo.ehviewer.ui.player.forTitle
 import com.hippo.ehviewer.ui.player.isHiddenForFrameGrab
 import com.hippo.ehviewer.ui.player.joinedSource
+import com.hippo.ehviewer.ui.player.member
 import com.hippo.ehviewer.ui.player.mergeTitle
+import com.hippo.ehviewer.ui.player.playbackServerError
+import com.hippo.ehviewer.ui.player.plexSeason
 import com.hippo.ehviewer.ui.player.progressGid
 import com.hippo.ehviewer.ui.player.progressKey
 import com.hippo.ehviewer.ui.player.restoreSiblingTrack
@@ -126,6 +148,15 @@ import com.hippo.ehviewer.ui.reader.KeepScreenOnMode
 import com.hippo.ehviewer.ui.reader.displayLabel
 import com.hippo.ehviewer.util.setReaderColorMode
 import com.hippo.ehviewer.util.supportsWideColorGamut
+import com.hippo.ehviewer.webdav.MediaSync
+import com.hippo.ehviewer.webdav.PLEX_CONTINUE_WATCHING
+import com.hippo.ehviewer.webdav.PlexAudioTranscode
+import com.hippo.ehviewer.webdav.WebDavClient
+import com.hippo.ehviewer.webdav.WebDavPasswordStore
+import com.hippo.ehviewer.webdav.WebDavRepository
+import com.hippo.ehviewer.webdav.mediaSyncEnabled
+import com.hippo.ehviewer.webdav.remoteCatalog
+import com.hippo.ehviewer.webdav.serverResume
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -159,6 +190,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         HandlerThread("LocalViewer:Playback", Process.THREAD_PRIORITY_AUDIO).apply { start() }
     }
     private var player: ExoPlayer? = null
+    private var plexAudioTranscode: PlexAudioTranscode? = null
+    private var plexAudioFallback: Job? = null
     private var ffmpegVideo = false
     private var resetVideoSurface = false
     private var renderedVideo = false
@@ -187,6 +220,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private val originalMediaVolumes = mutableMapOf<List<Int>, Int>()
     private var audioBoostProcessor: Media3AudioBoostProcessor? = null
     private var streamToken: String? = null
+    private var streamFactory = StreamDocDataSource.Factory()
     private var subtitleTokens: List<String> = emptyList()
     private var playerView: SeekPlayerView? = null
     private var playlistSessionId: String? = null
@@ -198,6 +232,13 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var playerToastJob: Job? = null
     private var changingItem = false
     private var rotateMode = 0
+    private val aspectRatios = floatArrayOf(0f, 1f, 4f / 3f, 16f / 9f)
+    private var videoAspectRatio: PrefDelegate<Int>? = null
+    private var aspectRatioMode = 0
+        set(value) {
+            field = value
+            playerView?.preferredAspectRatio = aspectRatios.getOrElse(value) { 0f }
+        }
     private var rotateWithVideo = true
     private var manualScreenRotation = false
     private var lastVideoSize: VideoSize = VideoSize.UNKNOWN
@@ -206,6 +247,7 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     /** Gallery id of the file currently loaded. Same row as reader progress. */
     private var progressGid = 0L
+    private var seasonTrackFolder: InternalVideoSource.WebDav? = null
     private var discProgressKey: String? = null
 
     /** Non-zero until stored progress and track choices have been applied. */
@@ -221,7 +263,16 @@ class VideoPlayerActivity : AppCompatActivity() {
     private val manualTrackChoicesBeforeRestore = mutableSetOf<Int>()
     private var subtitleHistory = ""
 
+    private val mediaSync = MediaSync()
+
+    private fun reportPlayback(state: String) {
+        val exo = player ?: return
+        if (pendingResumeGid != 0L || exo.isScrubbingModeEnabled) return
+        mediaSync.update(currentSource(), exo.currentPosition, exo.duration, state)
+    }
+
     private val progressSaveRunnable = Runnable {
+        if (player?.isPlaying == true) reportPlayback("playing")
         savePlaybackProgress()
         if (player?.isPlaying == true) scheduleProgressSave()
     }
@@ -274,7 +325,12 @@ class VideoPlayerActivity : AppCompatActivity() {
             snapshotFlow { music.keepMusicControlsDuringVideo }.collect { updateScreenOffService(player) }
         }
         subtitleHistory = Settings.media3SubtitleHistory.value
-        requestedHdrMode = Settings.media3HdrToneMapping.value
+        requestedHdrMode = when (val saved = Settings.media3HdrToneMapping.value) {
+            // Retired Auto Tone preferences used the corresponding piecewise curve.
+            7 -> Settings.MEDIA3_SKIV_PIECEWISE
+            8 -> Settings.MEDIA3_SKIV_PIECEWISE_WCG
+            else -> saved
+        }
         loopMode = VideoLoopMode.entries.getOrNull(Settings.media3VideoLoopMode.value) ?: VideoLoopMode.NEXT
         customMediaVolume = Settings.media3PlayerVolume.value.takeIf { it in 0f..1f }
         playerBrightness = Settings.media3PlayerBrightness.value.takeIf { it in 1..100 }
@@ -383,11 +439,13 @@ class VideoPlayerActivity : AppCompatActivity() {
         val oldPlaylist = playlistSessionId
         val nextSession = intent.getStringExtra(EXTRA_PLAYLIST_SESSION)
         val nextIndex = intent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0)
-        val nextItems = InternalVideoPlaylistRegistry.get(nextSession)?.items.orEmpty()
+        val session = InternalVideoPlaylistRegistry.get(nextSession)
+        val nextItems = session?.items.orEmpty()
         val nextSource = nextItems.getOrNull(nextIndex)
         val previousSource = currentSource()
         val nextSubtitleTokens = intent.getStringArrayExtra(EXTRA_SUBTITLE_TOKENS)?.toList().orEmpty()
         val oldSubtitleTokens = subtitleTokens
+        reportPlayback("stopped")
         savePlaybackProgress()
         try {
             playPrepared(
@@ -411,6 +469,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         subtitleTokens = nextSubtitleTokens
         playlistSessionId = nextSession
         playlistIndex = nextIndex
+        if (session?.disc != null || session?.plexSeason != null) {
+            showBundleFilename(entry?.displayName ?: title ?: nextSource?.displayName)
+        }
         armResume(nextSource)
         if (oldToken != null && oldToken != token) StreamDocumentRegistry.remove(oldToken)
         oldSubtitleTokens.filterNot(nextSubtitleTokens::contains).forEach(StreamDocumentRegistry::remove)
@@ -425,8 +486,31 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun discoverPlaylistSiblings(current: InternalVideoSource?) {
         playlistDiscovery?.cancel()
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId) ?: return
-        if (!session.discoverSiblings || current == null) return
+        if ((!session.discoverSiblings && !session.discoverServerSeason) || current == null) return
         playlistDiscovery = playbackReads.launch {
+            val serverEpisodes = if (session.discoverServerSeason && current is InternalVideoSource.WebDav) {
+                try {
+                    OpenFileExternally.loadServerEpisodeSiblings(current)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w("VideoPlayer", "Unable to list season episodes", error)
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            if (playlistSessionId != session.id) return@launch
+            if (serverEpisodes.isNotEmpty() && current is InternalVideoSource.WebDav) {
+                val result = InternalVideoPlaylistRegistry.completeServerSeason(session, current, serverEpisodes)
+                if (result != null) {
+                    playlistIndex = result.initialIndex
+                    updatePlaylistButtons()
+                    player?.takeIf { it.playWhenReady && it.playbackState == Player.STATE_ENDED }?.let(::onVideoEnded)
+                    return@launch
+                }
+            }
+            if (!session.discoverSiblings) return@launch
             val siblings = try {
                 OpenFileExternally.loadInternalVideoSiblings(current)
             } catch (e: CancellationException) {
@@ -607,6 +691,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         } else {
             playerView?.removeCallbacks(progressSaveRunnable)
         }
+        if (!playingWithScreenOff && !isInPictureInPictureMode) reportPlayback("stopped")
         savePlaybackProgress()
         // PiP stays started. Pausing here would freeze the small window.
         if (!isInPictureInPictureMode && !playingWithScreenOff) {
@@ -642,6 +727,8 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        reportPlayback("stopped")
+        mediaSync.close()
         playbackReads.cancel()
         unregisterPipControl()
         updateScreenOffService(null)
@@ -850,6 +937,19 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
         actions += "${getString(R.string.video_loop)} · ${loopModeLabel(loopMode)}" to { showLoopMenu(anchor) }
         menuChoice(
+            R.string.video_aspect_ratio,
+            listOf(getString(R.string.video_field_order_auto), "1:1", "4:3", "16:9"),
+            IntArray(aspectRatios.size) { it },
+            aspectRatioMode,
+        ) {
+            aspectRatioMode = it
+            videoAspectRatio?.let { preference ->
+                storePlayerSettings { prefs ->
+                    if (it == preference.defaultValue) prefs.remove(preference) else prefs[preference] = it
+                }
+            }
+        }
+        menuChoice(
             R.string.video_rotate_mode,
             listOf(getString(R.string.video_rotate_fit), getString(R.string.video_rotate_screen)),
             intArrayOf(0, 1),
@@ -930,8 +1030,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         displayColor = DisplayColor.AUTO
         refreshHdrButton()
         val target = effectiveVideoColorMode(requestedHdrMode)
-        val restart = target != playerHdrMode || audio != playerAudioMode || deinterlace != DeinterlaceMode.OFF || fieldOrder != FieldOrder.AUTO
-        deinterlace = DeinterlaceMode.OFF
+        val defaultDeinterlace = if (Settings.media3AutoDeinterlace.defaultValue) DeinterlaceMode.AUTO else DeinterlaceMode.OFF
+        val restart = target != playerHdrMode || audio != playerAudioMode || deinterlace != defaultDeinterlace ||
+            (defaultDeinterlace != DeinterlaceMode.OFF && fieldOrder != FieldOrder.AUTO)
+        deinterlace = defaultDeinterlace
         fieldOrder = FieldOrder.AUTO
         applyLoopMode(Settings.media3VideoLoopMode.defaultValue)
         audioOff = false
@@ -940,6 +1042,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         player?.let { applyPlaybackMode(it, playerUsesNetworkSource == true) }
         updateScreenOffService(player)
         rotateMode = Settings.media3RotateMode.defaultValue
+        val aspectRatio = videoAspectRatio
+        aspectRatioMode = aspectRatio?.defaultValue ?: 0
         refreshRotateButton()
         screenMode = KeepScreenOnMode.fromPreference(Settings.media3KeepScreenOnMode.defaultValue)
         screenTimerExpired = false
@@ -954,6 +1058,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             prefs.remove(Settings.media3MediaControl)
             prefs.remove(Settings.media3PlaybackMode)
             prefs.remove(Settings.media3RotateMode)
+            if (aspectRatio != null) prefs.remove(aspectRatio)
             prefs.remove(Settings.media3KeepScreenOnMode)
             prefs.remove(Settings.media3FrameGrab)
             prefs.remove(Settings.media3FrameCaptureMode)
@@ -1156,6 +1261,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun showBundleFilename(name: String?) {
+        if (!name.isNullOrBlank() && Settings.media3FilenameToastMinutes.value != 0) showPlayerToast(name)
+    }
+
     private fun showPlayerToast(message: String) {
         playerToastJob?.cancel()
         playerToastJob = lifecycleScope.launch { showBriefToast(message) }
@@ -1322,7 +1431,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         if (rotateWithVideo) {
             applySystemOrientationForVideo(lastVideoSize)
         } else {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            requestPlayerOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
         }
     }
 
@@ -1348,11 +1457,12 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun rotateScreen() {
         manualScreenRotation = true
-        requestedOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        val target = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
+        requestPlayerOrientation(target)
     }
 
     private fun togglePlayback() {
@@ -1407,9 +1517,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         historyRequest?.cancel()
         val current = currentSource()
         historyRequest = playbackReads.launch {
-            val items = mutableListOf<InternalVideoSource>()
+            val items = mutableListOf<VideoHistoryEntry>()
             var append: ((List<String>, Int) -> Unit)? = null
-            fun publish(rows: List<InternalVideoSource>) {
+            fun publish(rows: List<VideoHistoryEntry>) {
                 if (changingItem || current != currentSource() || !anchor.isAttachedToWindow) return
                 if (rows.isEmpty()) {
                     showPlayerToast(getString(I18nR.string.library_empty_videos))
@@ -1418,19 +1528,20 @@ class VideoPlayerActivity : AppCompatActivity() {
                 if (rows.size <= items.size) return
                 val extra = rows.drop(items.size)
                 items.addAll(extra)
-                val selected = items.indexOf(current)
+                val selectedSource = InternalVideoPlaylistRegistry.get(playlistSessionId)?.plexSeason?.folder ?: current
+                val selected = items.indexOfFirst { it.source == selectedSource }
                 append?.let {
-                    it(extra.map { source -> source.displayName }, selected)
+                    it(extra.map { row -> row.label }, selected)
                     return
                 }
-                showVideoList(anchor, items, selected, onListReady = { list, adapter ->
+                showVideoList(anchor, items.map { it.source }, selected, labels = items.map { it.label }, onListReady = { list, adapter ->
                     append = { labels, checked ->
                         adapter.addAll(labels)
                         if (checked >= 0) list.setItemChecked(checked, true)
                     }
                 }) { index ->
                     if (current != currentSource() || changingItem) return@showVideoList
-                    val source = items[index]
+                    val source = items[index].source
                     if (source == current) return@showVideoList
                     val sibling = InternalVideoPlaylistRegistry.get(playlistSessionId)?.items?.indexOf(source) ?: -1
                     if (sibling >= 0) openPlaylistItem(sibling, showFilename = false) else openVideo(source, null, false)
@@ -1486,7 +1597,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun showPlaylist(anchor: View) {
         val session = InternalVideoPlaylistRegistry.get(playlistSessionId) ?: return
         val current = playlistIndex
-        val labels = session.disc?.titles?.map { it.label }
+        val labels = session.disc?.titles?.map { it.label } ?: session.plexSeason?.labels
         showVideoList(anchor, session.items, current, labels = labels) { row ->
             if (playlistSessionId != session.id || playlistIndex != current) return@showVideoList
             openPlaylistItem(row, showFilename = false)
@@ -1583,18 +1694,33 @@ class VideoPlayerActivity : AppCompatActivity() {
         changingItem = true
         PlaybackFocus.cancel(player)
         updatePlaylistButtons()
+        reportPlayback("stopped")
         savePlaybackProgress()
         opening = playbackReads.launch {
             try {
                 val session = InternalVideoPlaylistRegistry.get(playlistSessionId)
                 val existing = if (target != null) session?.disc else null
-                val disc = existing ?: source.discPlaylist()
-                val prepared = disc?.prepare(if (existing == null) 0 else requireNotNull(target)) ?: OpenFileExternally.prepareInternalVideo(source)
-                switchToPrepared(target, source, prepared, disc.takeIf { existing == null })
-                if (showFilename) showPlayerToast(prepared.displayName)
+                val tags = if (target == null) EhDB.loadGalleryInfo(source.progressGid())?.simpleTags.orEmpty() else emptyList()
+                val season = if (source is InternalVideoSource.WebDav && PLEX_SEASON_TAG in tags) source.plexSeason() else null
+                val episode = season?.current ?: source
+                val disc = when {
+                    existing != null -> existing
+                    season != null || session?.plexSeason != null && target != null -> null
+                    DISC_FOLDER_TAG in tags -> source.folderPlaylist()
+                    else -> source.discPlaylist()
+                }
+                val prepared = disc?.prepare(if (existing == null) disc.initialIndex else requireNotNull(target)) ?: OpenFileExternally.prepareInternalVideo(episode)
+                switchToPrepared(target, episode, prepared, disc.takeIf { existing == null }, season)
+                if (showFilename) {
+                    showPlayerToast(prepared.displayName)
+                } else if (target == null && (disc != null || season != null)) {
+                    showBundleFilename(prepared.displayName)
+                }
                 // Next/prev (and end-of-file auto-next) skips browse open — record here.
                 // Parent browse-dir pin is bumped inside putHistoryInfo.
-                OpenFileExternally.scheduleRecordVideoPlaybackHistory(source)
+                if (season == null && (target == null || session?.plexSeason == null)) {
+                    OpenFileExternally.scheduleRecordVideoPlaybackHistory(source, disc?.folderBundle == true)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1607,7 +1733,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun switchToPrepared(index: Int?, source: InternalVideoSource, prepared: PreparedInternalVideo, disc: DiscPlaylist?) {
+    private fun switchToPrepared(index: Int?, source: InternalVideoSource, prepared: PreparedInternalVideo, disc: DiscPlaylist?, season: PlexSeason?) {
         val oldToken = streamToken
         val oldSubtitleTokens = subtitleTokens
         val playUri = if (prepared.network) {
@@ -1636,7 +1762,11 @@ class VideoPlayerActivity : AppCompatActivity() {
         subtitleTokens = prepared.subtitleTokens
         if (index == null || disc != null) {
             // History can leave the current playlist. Replace it only after playback preparation succeeded.
-            val created = if (disc == null) InternalVideoPlaylistRegistry.create(source, emptyList()) else InternalVideoPlaylistRegistry.createDisc(source, disc)
+            val created = when {
+                season != null -> InternalVideoPlaylistRegistry.createSeason(season)
+                disc != null -> InternalVideoPlaylistRegistry.createDisc(source, disc)
+                else -> InternalVideoPlaylistRegistry.create(source, emptyList())
+            }
             InternalVideoPlaylistRegistry.remove(playlistSessionId)
             playlistSessionId = created.session.id
             playlistIndex = created.initialIndex
@@ -1679,6 +1809,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         trackSupportsHdrToneMapping = null
         fileColor = null
         hdrToneMappingFailed = false
+        val sidecars = mutableMapOf<String, () -> ArchiveByteSource>()
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
             .apply {
@@ -1696,7 +1827,15 @@ class VideoPlayerActivity : AppCompatActivity() {
                     val entry = StreamDocumentRegistry.get(token) ?: return@mapNotNull null
                     if (entry.mimeType !in MEDIA3_SUBTITLE_MIMES) return@mapNotNull null
                     val subtitle = MediaItem.SubtitleConfiguration.Builder(
-                        StreamDocumentProvider.uriFor(token, entry.displayName),
+                        if (network && entry.openSource is ServerSubtitleSource) {
+                            sidecars[token] = entry.openSource
+                            StreamDocDataSource.uriFor(token)
+                        } else if (network && entry.mimeType == MimeTypes.TEXT_SSA && entry.openSource != null) {
+                            sidecars[token] = cachedSubtitleSource(entry.openSource)
+                            StreamDocDataSource.uriFor(token)
+                        } else {
+                            StreamDocumentProvider.uriFor(token, entry.displayName)
+                        },
                     )
                         .setMimeType(entry.mimeType)
                         .setId(entry.displayName)
@@ -1718,7 +1857,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         val boostFolder = source?.audioBoostFolder()
         val boost = boostFolder?.let { sessionAudioBoostByFolder[it] } ?: 0
         playerView?.cancelSurfaceDrag()
-        startMediaItem(mediaItem, network, !holdForResume, Settings.MEDIA3_HDR, boostDb = boost, source = source)
+        val videoId = source?.progressGid() ?: stableGalleryId(0L, "video-uri:$uri")
+        val aspectRatio = Settings.media3VideoAspectRatio(videoId, clip?.first)
+        val savedAspectRatio = aspectRatio.value
+        startMediaItem(mediaItem, network, !holdForResume, Settings.MEDIA3_HDR, boostDb = boost, source = source, streams = StreamDocDataSource.Factory(sidecars = sidecars))
+        videoAspectRatio = aspectRatio
+        aspectRatioMode = savedAspectRatio
         audioBoostFolder = boostFolder
     }
 
@@ -1735,6 +1879,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 current.currentPosition,
                 preservePlaybackSettings = true,
                 audioOutputMode = audioOutputMode,
+                transcode = plexAudioTranscode,
             )
         }.onFailure { Log.e("VideoPlayer", "Unable to restart playback", it) }.isSuccess
     }
@@ -1742,7 +1887,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun effectiveVideoColorMode(mode: Int): Int {
         // MEDIA3_HDR selects the unmodified renderer, without a tone-mapping shader.
         if (forceSdr || hdrToneMappingFailed || trackSupportsHdrToneMapping != true) return Settings.MEDIA3_HDR
-        if (mode !in Settings.MEDIA3_HDR..Settings.MEDIA3_SKIV_AUTO_WCG) return Settings.MEDIA3_HDR
+        if (mode !in Settings.MEDIA3_HDR..Settings.MEDIA3_MPCVR_WCG) return Settings.MEDIA3_HDR
         val sdrMode = Settings.media3SdrFallback(mode)
         return if (mode != sdrMode && (wideColorOutputFailed || !supportsWideColorGamut())) sdrMode else mode
     }
@@ -1793,7 +1938,13 @@ class VideoPlayerActivity : AppCompatActivity() {
         audioOutputMode: Int = playerAudioMode,
         boostDb: Int = audioBoostDb,
         source: InternalVideoSource? = mediaControlSource,
+        streams: StreamDocDataSource.Factory = streamFactory,
+        transcode: PlexAudioTranscode? = null,
     ) {
+        if (transcode == null) {
+            plexAudioFallback?.cancel()
+            plexAudioFallback = null
+        }
         val previous = player
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
         val usb = if (audioOutputMode == Settings.MEDIA3_AUDIO_USB_DIRECT && Build.VERSION.SDK_INT >= 34 && boostDb == 0 &&
@@ -1840,10 +1991,21 @@ class VideoPlayerActivity : AppCompatActivity() {
             .setDeviceVolumeControlEnabled(true)
 
         val subtitles = Media3SubtitleParserFactory()
-        val sources = if (network) DefaultDataSource.Factory(this, StreamDocDataSource.Factory()) else DefaultDataSource.Factory(this)
+        val directSources = if (network) DefaultDataSource.Factory(this, streams) else DefaultDataSource.Factory(this)
+        val sources = if (transcode == null) {
+            directSources
+        } else {
+            val http = OkHttpDataSource.Factory(transcode.calls)
+            val subtitleUris = mediaItem.localConfiguration?.subtitleConfigurations.orEmpty().mapTo(mutableSetOf()) { it.uri }
+            DataSource.Factory { PlexPlaybackDataSource(http.createDataSource(), directSources.createDataSource(), subtitleUris) }
+        }
+        val loadErrors = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = if (playbackServerError(loadErrorInfo.exception) != null) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        }
         fun factory(data: androidx.media3.datasource.DataSource.Factory) = DefaultMediaSourceFactory(this, videoExtractorsFactory(subtitles, sources = data, softwareAvchdUri = softwareAvchdUri))
             .setDataSourceFactory(data)
             .setSubtitleParserFactory(subtitles)
+            .setLoadErrorHandlingPolicy(loadErrors)
         val mediaSourceFactory = factory(sources)
         val exo = builder.setMediaSourceFactory(mediaSourceFactory).build()
         if (usb != null) exo.setPreferredAudioDevice(usb)
@@ -1948,7 +2110,22 @@ class VideoPlayerActivity : AppCompatActivity() {
                     if (player !== exo) return
                     updatePipParams()
                     if (isPlaying) {
+                        reportPlayback("playing")
+                    } else if (exo.playbackState == Player.STATE_ENDED) {
+                        reportPlayback("stopped")
+                    } else if (!exo.playWhenReady) {
+                        reportPlayback("paused")
+                    }
+                    if (isPlaying) {
                         // The subsequent onEvents callback can now check privacy and register controls.
+                        if (!playbackStarted) {
+                            markPlexEpisodePlaying()
+                            val season = InternalVideoPlaylistRegistry.get(playlistSessionId)?.plexSeason
+                            val video = season?.folder ?: currentSource() as? InternalVideoSource.WebDav
+                            if (video != null) {
+                                plexPosterJob = playbackReads.launch { OpenFileExternally.cachePlexHistoryPoster(video) }
+                            }
+                        }
                         playbackStarted = true
                         preloadHistory()
                         scheduleProgressSave()
@@ -1962,7 +2139,10 @@ class VideoPlayerActivity : AppCompatActivity() {
                     if (playbackState == Player.STATE_ENDED) retry.reset()
                     if (player !== exo) return
                     if (playbackState == Player.STATE_READY) tryResume()
-                    if (playbackState == Player.STATE_ENDED) onVideoEnded(exo)
+                    if (playbackState == Player.STATE_ENDED) {
+                        reportPlayback("stopped")
+                        onVideoEnded(exo)
+                    }
                     updatePipParams()
                 }
 
@@ -1974,6 +2154,13 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    val status = playbackServerError(error)
+                    if (status != null && player === exo && !isFinishing) {
+                        retry.reset()
+                        if (transcode == null && tryPlexAudioFallback(exo, source, status)) return
+                        finishForServerError(status)
+                        return
+                    }
                     if (retry.update(error)) return
                     val failed = (error as? ExoPlaybackException)?.rendererFormat
                     val uri = exo.currentMediaItem?.localConfiguration?.uri
@@ -2055,7 +2242,9 @@ class VideoPlayerActivity : AppCompatActivity() {
                 // An empty effect list still enables the HDR shader graph.
                 exo.setVideoEffects(effects)
             }
-            releasePlayer(nextMode = hdrMode)
+            releasePlayer(nextMode = hdrMode, keepTranscode = transcode)
+            plexAudioTranscode = transcode
+            streamFactory = streams
             mediaControlSource = source
             player = exo
             if (playbackService != null && mediaControl != VideoMediaControl.OFF) updateScreenOffService(exo)
@@ -2119,31 +2308,133 @@ class VideoPlayerActivity : AppCompatActivity() {
             videoSize.height > videoSize.width -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
-        if (requestedOrientation != target) requestedOrientation = target
+        requestPlayerOrientation(target)
+    }
+
+    private fun requestPlayerOrientation(target: Int) {
+        if (requestedOrientation == target) return
+        // The framework orientation request can report disk writes through Binder.
+        val oldPolicy = StrictMode.allowThreadDiskWrites()
+        try {
+            requestedOrientation = target
+        } finally {
+            StrictMode.setThreadPolicy(oldPolicy)
+        }
+    }
+
+    private fun finishForServerError(status: Int) {
+        Toast.makeText(this, getString(I18nR.string.video_server_http_error, status), Toast.LENGTH_LONG).show()
+        finish()
+    }
+
+    private fun tryPlexAudioFallback(exo: ExoPlayer, source: InternalVideoSource?, status: Int): Boolean {
+        val video = source as? InternalVideoSource.WebDav ?: return false
+        if (ServerLocation.parse(video.remotePath)?.service != "p") return false
+        if (plexAudioFallback?.isActive == true) return true
+        val original = exo.currentMediaItem ?: return false
+        plexAudioFallback = playbackReads.launch {
+            val session = try {
+                withIOContext {
+                    val catalog = WebDavRepository.load(video.sourceId) ?: return@withIOContext null
+                    WebDavClient.preparePlexAudioTranscode(catalog, WebDavPasswordStore.get(video.sourceId), video.remotePath)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (player !== exo || isFinishing || changingItem) {
+                session?.stop()
+                return@launch
+            }
+            if (session == null) {
+                finishForServerError(status)
+                return@launch
+            }
+            val item = original.buildUpon().setUri(Uri.parse(session.url.toString())).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+            try {
+                startMediaItem(
+                    item,
+                    network = true,
+                    playWhenReady = exo.playWhenReady,
+                    hdrMode = playerHdrMode,
+                    positionMs = exo.currentPosition,
+                    preservePlaybackSettings = true,
+                    transcode = session,
+                )
+            } catch (_: Exception) {
+                session.stop()
+                finishForServerError(status)
+            }
+        }
+        return true
     }
 
     private fun currentSource(): InternalVideoSource? = InternalVideoPlaylistRegistry.get(playlistSessionId)?.items?.getOrNull(playlistIndex)
 
+    private var plexPosterJob: Job? = null
+
     private fun armResume(source: InternalVideoSource?) {
+        plexPosterJob?.cancel()
+        plexPosterJob = null
         chapterJob?.cancel()
         chapterJob = null
         loadChapters(null)
         val gid = source?.progressGid() ?: return
         val disc = InternalVideoPlaylistRegistry.get(playlistSessionId)?.disc
         val key = disc?.progressKey(source, playlistIndex)
+        val member = disc?.member(playlistIndex)
         discProgressKey = key
         progressGid = gid
         pendingResumeGid = gid
+        seasonTrackFolder = null
         readProgressJob = playbackReads.launch {
-            val saved = progressIo.withLock {
-                try {
-                    EhDB.getVideoProgress(gid)?.forTitle(key)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w("VideoPlayer", "Unable to read video progress", e)
+            val saved = try {
+                val folder = InternalVideoPlaylistRegistry.get(playlistSessionId)?.plexSeason?.folder
+                    ?: (source as? InternalVideoSource.WebDav)?.let { resolveTrackSeason(it) }
+                if (progressGid == gid) seasonTrackFolder = folder
+                val seasonGid = folder?.progressGid()
+                val local = progressIo.withLock {
+                    val episode = member?.load(gid) ?: EhDB.getVideoProgress(gid)?.forTitle(key)
+                    val season = seasonGid?.let { EhDB.getVideoProgress(it) }
+                    if (season == null) {
+                        episode
+                    } else {
+                        ProgressInfo(
+                            gid,
+                            episode?.page ?: 0,
+                            episode?.audioTrack ?: season.audioTrack,
+                            episode?.subtitleTrack ?: season.subtitleTrack,
+                        )
+                    }
+                }
+                val offset = if (mediaSyncEnabled && source is InternalVideoSource.WebDav) {
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(3500) { source.serverResume() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
                     null
                 }
+                if (offset != null) {
+                    ProgressInfo(gid, offset, local?.audioTrack, local?.subtitleTrack)
+                } else {
+                    local ?: (source as? InternalVideoSource.WebDav)
+                        ?.takeIf { it.remotePath.startsWith("$PLEX_CONTINUE_WATCHING/") }
+                        ?.let { video ->
+                            val catalog = WebDavRepository.load(video.sourceId) ?: return@let null
+                            val offset = remoteCatalog.plexResumePosition(catalog, WebDavPasswordStore.get(video.sourceId), video.remotePath)
+                            ProgressInfo(gid, offset)
+                        }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("VideoPlayer", "Unable to read video progress", e)
+                null
             }
             resumeProgress = saved ?: ProgressInfo(gid, 0)
             tryResume()
@@ -2196,6 +2487,35 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private suspend fun resolveTrackSeason(episode: InternalVideoSource.WebDav): InternalVideoSource.WebDav? {
+        val location = com.hippo.ehviewer.library.ServerLocation.parse(episode.remotePath)
+        if (location?.service !in setOf("p", "j", "e")) return null
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(1500) {
+                val source = WebDavRepository.load(episode.sourceId) ?: return@withTimeoutOrNull null
+                val password = WebDavPasswordStore.get(episode.sourceId)
+                remoteCatalog.seasonPathForEpisode(source, password, episode.remotePath)?.let { episode.copy(remotePath = it) }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun markPlexEpisodePlaying() {
+        val season = InternalVideoPlaylistRegistry.get(playlistSessionId)?.plexSeason ?: return
+        val episode = currentSource() as? InternalVideoSource.WebDav ?: return
+        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withNonCancellableContext {
+                progressIo.withLock {
+                    runCatching { season.markPlaying(episode) }
+                        .onFailure { Log.w("VideoPlayer", "Unable to save Plex season", it) }
+                }
+            }
+        }
+    }
+
     private fun scheduleProgressSave() {
         val view = playerView ?: return
         view.removeCallbacks(progressSaveRunnable)
@@ -2205,8 +2525,10 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun savePlaybackProgress() {
         val gid = progressGid
         val key = discProgressKey
-        val disc = InternalVideoPlaylistRegistry.get(playlistSessionId)?.disc != null
+        val session = InternalVideoPlaylistRegistry.get(playlistSessionId)
+        val disc = session?.disc
         if (gid == 0L || pendingResumeGid == gid) return
+        val member = disc?.member(playlistIndex)
         val exo = player ?: return
         if (exo.isScrubbingModeEnabled || exo.currentTracks.isEmpty) return
         val progress = ProgressInfo(
@@ -2216,15 +2538,22 @@ class VideoPlayerActivity : AppCompatActivity() {
             if (subtitleChoiceFromHistory) savedSubtitleTrack else videoTrackKey(exo, C.TRACK_TYPE_TEXT),
         )
         val source = currentSource()
+        val seasonFolder = seasonTrackFolder
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
             withNonCancellableContext {
                 progressIo.withLock {
                     runCatching {
-                        if (source != null && EhDB.loadGalleryInfo(gid) == null) {
-                            OpenFileExternally.recordVideoPlaybackHistory(source)
+                        if (seasonFolder != null) EhDB.saveSeasonTracks(seasonFolder, progress)
+                        if (source != null && session?.plexSeason != null) {
+                            DiscMember(source, null).save(progress)
+                            return@runCatching
                         }
-                        val row = if (disc) progress.mergeTitle(key, EhDB.getVideoProgress(gid)) else progress
+                        if (source != null && EhDB.loadGalleryInfo(gid) == null) {
+                            OpenFileExternally.recordVideoPlaybackHistory(source, disc?.folderBundle == true)
+                        }
+                        val row = if (disc != null) progress.mergeTitle(key, EhDB.getVideoProgress(gid)) else progress
                         EhDB.putVideoProgress(row)
+                        member?.save(progress)
                     }.onFailure { Log.w("VideoPlayer", "Unable to save video progress", it) }
                 }
             }
@@ -2350,7 +2679,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView?.requestLayout()
     }
 
-    private fun releasePlayer(nextMode: Int? = null) {
+    private fun releasePlayer(nextMode: Int? = null, keepTranscode: PlexAudioTranscode? = null) {
         val previous = player
         PlaybackFocus.cancel(previous)
         player = null
@@ -2369,6 +2698,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         playerView?.player = null
         playerUsesNetworkSource = null
         audioBoostProcessor = null
+        if (plexAudioTranscode !== keepTranscode) {
+            plexAudioTranscode?.stop()
+            plexAudioTranscode = null
+        }
     }
 
     private fun updatePlaylistButtons() {

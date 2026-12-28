@@ -1,16 +1,16 @@
 package com.hippo.ehviewer.ui.screen
 
 import android.content.ActivityNotFoundException
-import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-import android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,7 +37,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -53,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -88,6 +88,7 @@ import com.hippo.ehviewer.library.UsbVolume
 import com.hippo.ehviewer.library.UsbVolumes
 import com.hippo.ehviewer.library.displayNameForTreeUri
 import com.hippo.ehviewer.library.matchUsbRoot
+import com.hippo.ehviewer.library.persistLibraryTreePermission
 import com.hippo.ehviewer.library.safFolderLabel
 import com.hippo.ehviewer.smb.SmbGateway
 import com.hippo.ehviewer.smb.SmbRepository
@@ -106,6 +107,9 @@ import com.hippo.ehviewer.util.LocalNetworkPermission
 import com.hippo.ehviewer.util.ensureLocalNetworkPermission
 import com.hippo.ehviewer.webdav.WebDavClient
 import com.hippo.ehviewer.webdav.WebDavRepository
+import com.hippo.ehviewer.webdav.isOpds
+import com.hippo.ehviewer.webdav.mediaServer
+import com.hippo.ehviewer.webdav.opdsBaseUrl
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
@@ -114,8 +118,7 @@ import kotlinx.coroutines.launch
 import moe.tarsin.navigate
 import moe.tarsin.snackbar
 import moe.tarsin.string
-
-private const val URI_FLAGS = FLAG_GRANT_READ_URI_PERMISSION or FLAG_GRANT_WRITE_URI_PERMISSION
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Hub for library/folder SAF roots and SMB / WebDAV network sources.
@@ -148,7 +151,11 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
     val webDavSources by rememberInVM {
         mutableStateOf(emptyList<WebDavSourceEntity>()).also { state ->
             viewModelScope.launch {
-                WebDavRepository.sourcesFlow().collect { state.value = it }
+                WebDavRepository.sourcesFlow().collect { sources ->
+                    state.value = sources.sortedBy { source ->
+                        if (source.isOpds) Int.MAX_VALUE else source.baseUrl.mediaServer?.ordinal ?: -1
+                    }
+                }
             }
         }
     }
@@ -175,6 +182,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
 
     var smbEditor by remember { mutableStateOf<SmbEditorState?>(null) }
     var webDavEditor by remember { mutableStateOf<WebDavEditorState?>(null) }
+    var showNetworkSourceChooser by remember { mutableStateOf(false) }
     // Pending role and access mode for the next OpenDocumentTree result.
     var pendingSafRole by rememberSaveable { mutableIntStateOf(LIBRARY_ROOT_ROLE_LIBRARY) }
     var pendingSafAccessMode by rememberSaveable { mutableIntStateOf(LIBRARY_ROOT_ACCESS_MEDIA) }
@@ -215,7 +223,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
         val role = pendingSafRole
         launchIO {
             runCatching {
-                context.contentResolver.takePersistableUriPermission(treeUri, URI_FLAGS)
+                context.persistLibraryTreePermission(treeUri)
                 val documentUri = DocumentsContract.buildDocumentUriUsingTree(
                     treeUri,
                     DocumentsContract.getTreeDocumentId(treeUri),
@@ -286,6 +294,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
     }
 
     fun openWebDav(source: com.ehviewer.core.database.model.WebDavSourceEntity) {
+        com.hippo.ehviewer.webdav.MediaAccess.open(source)
         ExplorerWindows.prepareSpawn()
         BrowseSession.setWebDavSegments(source.id, emptyList())
         BrowseSession.setWebDavPhotoGrid(source.id, null)
@@ -303,17 +312,23 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                     baseUrl = saved.baseUrl,
                     pathPrefix = saved.pathPrefix,
                     username = saved.username,
+                    alternateServerUrl = saved.alternateServerUrl,
+                    mediaServerId = saved.mediaServerId,
                     password = password,
+                    easytierHost = saved.easytierHost,
                 )
             } else {
                 val existing = WebDavRepository.load(saved.id)
-                WebDavRepository.update(
+                val addedAsNew = WebDavRepository.update(
                     com.ehviewer.core.database.model.WebDavSourceEntity(
                         id = saved.id,
                         displayName = saved.resolvedDisplayName(),
                         baseUrl = saved.baseUrl.trim(),
+                        easytierHost = saved.easytierHost.trim(),
                         pathPrefix = saved.pathPrefix,
                         username = saved.username,
+                        alternateServerUrl = saved.alternateServerUrl,
+                        mediaServerId = saved.mediaServerId,
                         addedAt = existing?.addedAt
                             ?: Clock.System.now().toEpochMilliseconds(),
                         lastOkAt = existing?.lastOkAt,
@@ -321,6 +336,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                     ),
                     password = password,
                 )
+                if (addedAsNew) snackbar(string(R.string.media_server_saved_as_new))
             }
         }
         webDavEditor = null
@@ -336,8 +352,11 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                 id = testState.id,
                 displayName = testState.resolvedDisplayName(),
                 baseUrl = testState.baseUrl.trim(),
+                easytierHost = testState.easytierHost.trim(),
                 pathPrefix = testState.pathPrefix,
                 username = testState.username,
+                alternateServerUrl = testState.alternateServerUrl,
+                mediaServerId = testState.mediaServerId,
                 addedAt = 0L,
             )
             val result = WebDavClient.testConnection(entity, password)
@@ -365,6 +384,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                     username = saved.username,
                     domain = saved.domain,
                     password = password,
+                    easytierHost = saved.easytierHost,
                 )
             } else {
                 val existing = SmbRepository.load(saved.id)
@@ -374,6 +394,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         displayName = saved.resolvedDisplayName(),
                         host = saved.host.trim(),
                         port = saved.port.toIntOrNull() ?: 445,
+                        easytierHost = saved.easytierHost.trim(),
                         share = share,
                         pathPrefix = pathPrefix,
                         username = saved.username,
@@ -402,6 +423,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                 displayName = testState.resolvedDisplayName(),
                 host = testState.host.trim(),
                 port = testState.port.toIntOrNull() ?: 445,
+                easytierHost = testState.easytierHost.trim(),
                 share = share,
                 pathPrefix = pathPrefix,
                 username = testState.username,
@@ -462,12 +484,12 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         )
                     }
                     IconButton(
-                        onClick = { smbEditor = SmbEditorState() },
+                        onClick = { showNetworkSourceChooser = true },
                         shapes = IconButtonDefaults.shapes(),
                     ) {
                         Icon(
                             Icons.Default.Lan,
-                            contentDescription = stringResource(R.string.network_add_smb),
+                            contentDescription = stringResource(R.string.network_add_source),
                         )
                     }
                     IconButton(
@@ -551,7 +573,7 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                             title = source.displayName,
                             subtitle = webDavSubtitle(source),
                             favorited = favorited,
-                            icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                            icon = { Icon(source.sourceIcon(), contentDescription = null) },
                             onClick = { openWebDav(source) },
                             onLongClick = {
                                 notifyFavoriteToggle(BrowseFavorites.toggleWebDav(source.id))
@@ -614,11 +636,10 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         items(storageVolumes, key = { "vol-${it.uuid}" }) { volume ->
                             val matched = matchUsbRoot(roots, volume.uuid)
                             val favorited = matched != null && BrowseFavorites.localKey(matched.id) in favoriteKeys
-                            ListItem(
-                                headlineContent = {
-                                    BrowseFavoriteTitle(name = volume.label, favorited = favorited)
-                                },
-                                supportingContent = { Text(storageKindLabel(volume)) },
+                            BrowseSourceRow(
+                                name = volume.label,
+                                details = storageKindLabel(volume),
+                                favorited = favorited,
                                 leadingContent = {
                                     Icon(
                                         storageKindIcon(volume),
@@ -648,11 +669,10 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         }
                         items(smbSources, key = { "s-${it.id}" }) { source ->
                             val favorited = BrowseFavorites.smbKey(source.id) in favoriteKeys
-                            ListItem(
-                                headlineContent = {
-                                    BrowseFavoriteTitle(name = source.displayName, favorited = favorited)
-                                },
-                                supportingContent = { Text(smbSubtitle(source)) },
+                            BrowseSourceRow(
+                                name = source.displayName,
+                                details = smbSubtitle(source),
+                                favorited = favorited,
                                 leadingContent = {
                                     Icon(Icons.Default.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 },
@@ -668,13 +688,12 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         }
                         items(webDavSources, key = { "w-${it.id}" }) { source ->
                             val favorited = BrowseFavorites.webDavKey(source.id) in favoriteKeys
-                            ListItem(
-                                headlineContent = {
-                                    BrowseFavoriteTitle(name = source.displayName, favorited = favorited)
-                                },
-                                supportingContent = { Text(webDavSubtitle(source)) },
+                            BrowseSourceRow(
+                                name = source.displayName,
+                                details = webDavSubtitle(source),
+                                favorited = favorited,
                                 leadingContent = {
-                                    Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Icon(source.sourceIcon(), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -696,17 +715,10 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
                         }
                         items(roots, key = { "r-${it.id}" }) { root ->
                             val favorited = BrowseFavorites.localKey(root.id) in favoriteKeys
-                            ListItem(
-                                headlineContent = {
-                                    BrowseFavoriteTitle(name = root.displayName.safFolderLabel(), favorited = favorited)
-                                },
-                                supportingContent = {
-                                    Text(
-                                        stringResource(
-                                            if (root.isLibraryRole) R.string.library else R.string.folder,
-                                        ),
-                                    )
-                                },
+                            BrowseSourceRow(
+                                name = root.displayName.safFolderLabel(),
+                                details = stringResource(if (root.isLibraryRole) R.string.library else R.string.folder),
+                                favorited = favorited,
                                 leadingContent = {
                                     Icon(
                                         when {
@@ -734,6 +746,14 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
         }
     }
 
+    if (showNetworkSourceChooser) {
+        NetworkSourceChooser(
+            onDismiss = { showNetworkSourceChooser = false },
+            onChooseCatalog = { webDavEditor = it },
+            onChooseSmb = { smbEditor = SmbEditorState() },
+        )
+    }
+
     smbEditor?.let { state ->
         SmbEditDialog(
             state = state,
@@ -750,18 +770,52 @@ fun AnimatedVisibilityScope.BrowseScreen(navigator: DestinationsNavigator) = Scr
     }
 
     webDavEditor?.let { state ->
-        WebDavEditDialog(
+        RemoteSourceEditDialog(
             state = state,
             onDismiss = { webDavEditor = null },
             onSave = { saved, password -> saveWebDav(saved, password) },
             onTest = { testState, password, messages -> testWebDav(testState, password, messages) },
-            onDelete = {
-                launchIO {
-                    WebDavRepository.load(state.id)?.let { WebDavRepository.delete(it) }
-                }
-                webDavEditor = null
-            }.takeIf { state.id != 0L },
         )
+    }
+}
+
+@Composable
+internal fun BrowseSourceRow(
+    name: String,
+    details: String,
+    favorited: Boolean = false,
+    leadingContent: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    var titleLines by remember { mutableIntStateOf(1) }
+    var detailLines by remember(details) { mutableIntStateOf(0) }
+    val iconAlignment = Alignment.Vertical { iconHeight, rowHeight ->
+        if (titleLines + detailLines > 2) 0 else (rowHeight - iconHeight) / 2
+    }
+    Row(
+        modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leadingContent != null) Box(Modifier.align(iconAlignment)) { leadingContent() }
+        Column(Modifier.weight(1f)) {
+            BrowseFavoriteTitle(
+                name = name,
+                favorited = favorited,
+                style = MaterialTheme.typography.bodyLarge,
+                onTextLayout = { titleLines = it.lineCount },
+            )
+            if (details.isNotBlank()) {
+                Text(
+                    details,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onTextLayout = { detailLines = it.lineCount },
+                )
+            }
+        }
+        if (trailingContent != null) Box(Modifier.align(iconAlignment)) { trailingContent() }
     }
 }
 
@@ -779,8 +833,18 @@ internal fun storageKindIcon(volume: UsbVolume) = when (volume.kind) {
     ExternalStorageKind.UsbDrive -> Icons.Default.Usb
 }
 
-internal fun webDavSubtitle(source: com.ehviewer.core.database.model.WebDavSourceEntity): String = buildString {
-    append(source.baseUrl.trimEnd('/'))
+internal fun webDavSubtitle(source: WebDavSourceEntity, labelOpds: Boolean = false): String = buildString {
+    if (source.isOpds) {
+        if (labelOpds) append("OPDS · ")
+        append(source.opdsBaseUrl.toHttpUrlOrNull()?.host.orEmpty())
+        return@buildString
+    }
+    if (source.baseUrl.mediaServer != null) {
+        append(source.baseUrl.mediaServer?.name)
+        if (source.username.isNotBlank()) append(" · ").append(source.username)
+        return@buildString
+    }
+    append(source.baseUrl.substringBefore('#').trimEnd('/'))
     if (source.pathPrefix.isNotBlank()) {
         append('/')
         append(source.pathPrefix.trim('/'))

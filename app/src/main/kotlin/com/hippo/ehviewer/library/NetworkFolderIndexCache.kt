@@ -115,6 +115,38 @@ object NetworkFolderIndexCache {
         }
     }
 
+    // Catalog albums arrive as a complete, ordered set. Replace stale tracks together.
+    internal suspend fun serverAlbum(
+        folder: MusicFolderKey,
+        configKey: String,
+        update: Map<String, IndexedMusic>? = null,
+    ): Map<String, IndexedMusic>? {
+        if (!Settings.networkFolderIndexCache.value) return null
+        return lock.withLock {
+            val idx = if (update == null) {
+                existingMemory(folder.protocol, folder.sourceId, configKey)?.takeIf { it.configKey == configKey } ?: return@withLock null
+            } else {
+                writableMemory(folder.protocol, folder.sourceId, configKey)
+            }
+            val dir = FolderIndexDisk.normalizeDir(serverHistoryKey(folder.dir))
+            val rows = idx.music.getOrPut(dir) { MusicRows(idx.disk.readMusic(dir)) }
+            val saved = rows.groups ?: idx.disk.readGroups(dir)?.also { rows.groups = it }
+            if (update == null) return@withLock saved?.orderedAlbum(rows.entries)
+            val files = update.map { (name, row) -> MusicStamp(name, row.size, row.modified) }
+            val groups = IndexedGroups(files, if (files.isEmpty()) emptyList() else listOf(files.indices.toList()))
+            if (rows.entries != update) {
+                rows.entries.clear()
+                rows.entries.putAll(update)
+                idx.disk.writeMusic(dir, rows.entries)
+            }
+            if (saved != groups) {
+                rows.groups = groups
+                idx.disk.writeGroups(dir, groups)
+            }
+            update
+        }
+    }
+
     // Called from the tag probe dispatcher. Coalesce the writes for tracks scanned together.
     internal suspend fun musicTags(folder: MusicFolderKey, name: String, update: IndexedMusic? = null): IndexedMusic? {
         if (!Settings.networkFolderIndexCache.value) return null
@@ -186,7 +218,11 @@ object NetworkFolderIndexCache {
         sourceId: Long,
         configKey: String,
         relativeDir: String,
-    ): List<BrowseEntryRemote>? = load("webdav", sourceId, configKey, relativeDir)
+    ): List<BrowseEntryRemote>? {
+        val key = serverLibraryIndexPath(relativeDir)
+        return load("webdav", sourceId, configKey, key)
+            ?: if (key != relativeDir) load("webdav", sourceId, configKey, relativeDir) else null
+    }
 
     /** @return entries actually stored (may retain prior complete gallery page lists). */
     suspend fun saveWebDav(
@@ -201,6 +237,10 @@ object NetworkFolderIndexCache {
      * Apply many WebDAV folder listings. Each key writes its own file; other folders
      * are left unchanged.
      */
+    internal suspend fun saveServerListing(sourceId: Long, configKey: String, dir: String, entries: List<BrowseEntryRemote>) {
+        save("webdav", sourceId, configKey, serverLibraryIndexPath(dir), entries, authoritative = true)
+    }
+
     suspend fun saveWebDavAll(
         sourceId: Long,
         configKey: String,
@@ -240,7 +280,10 @@ object NetworkFolderIndexCache {
 
     suspend fun deleteSmb(sourceId: Long) = delete("smb", sourceId)
 
-    suspend fun deleteWebDav(sourceId: Long) = delete("webdav", sourceId)
+    suspend fun deleteWebDav(sourceId: Long) {
+        delete("webdav", sourceId)
+        delete("server", sourceId)
+    }
 
     suspend fun deleteLocal(rootId: Long) = delete("local", rootId)
 
@@ -375,6 +418,10 @@ object NetworkFolderIndexCache {
         }
     }
 
+    internal const val SERVER_CONFIG_PREFIX = "media-server|"
+
+    private fun indexProtocol(protocol: String, configKey: String): String = if (protocol == "webdav" && configKey.startsWith(SERVER_CONFIG_PREFIX)) "server" else protocol
+
     private fun memoryKey(protocol: String, sourceId: Long) = "$protocol:$sourceId"
 
     private fun dropMemory(protocol: String, sourceId: Long) {
@@ -415,10 +462,11 @@ object NetworkFolderIndexCache {
 
     /** Source already on disk (v6 dir or migrated v5 blob). Null when nothing stored. */
     private fun existingMemory(
-        protocol: String,
+        sourceProtocol: String,
         sourceId: Long,
         configKey: String,
     ): MemoryIndex? {
+        val protocol = indexProtocol(sourceProtocol, configKey)
         val key = memoryKey(protocol, sourceId)
         memory[key]?.let { idx ->
             if (rejectsStamp(protocol, idx.configKey, configKey)) {
@@ -441,10 +489,11 @@ object NetworkFolderIndexCache {
 
     /** Source directory, creating it (and migrating a v5 blob) when missing. */
     private fun writableMemory(
-        protocol: String,
+        sourceProtocol: String,
         sourceId: Long,
         configKey: String,
     ): MemoryIndex {
+        val protocol = indexProtocol(sourceProtocol, configKey)
         val key = memoryKey(protocol, sourceId)
         val held = memory[key]
         if (held != null && rejectsStamp(protocol, held.configKey, configKey)) {
@@ -594,10 +643,20 @@ object NetworkFolderIndexCache {
     private fun openDisk(protocol: String, sourceId: Long, create: Boolean): FolderIndexDisk? {
         cacheDir.mkdirs()
         val dir = sourceDir(protocol, sourceId)
-        val disk = FolderIndexDisk(dir)
+        val disk = FolderIndexDisk(
+            dir,
+            if (protocol == "server") FolderIndexDisk.SERVER_LAYOUT_VERSION else FolderIndexDisk.BROWSE_LAYOUT_VERSION,
+        )
         val meta = disk.readMeta()
         if (meta != null) {
             deleteLegacyBlobs(protocol, sourceId)
+            return disk
+        }
+        if (protocol == "server") {
+            if (!create) return null
+            // Sidecars share the source layout version stored in meta.json.
+            disk.deleteSource()
+            dir.mkdirs()
             return disk
         }
         val blob = legacyBlobFile(protocol, sourceId)

@@ -9,6 +9,7 @@
     <string name="video_loop_next">播放下一个</string>
     <string name="video_loop_exit">播完退出</string>
     <string name="video_rotate_mode">旋转模式</string>
+    <string name="video_aspect_ratio">宽高比</string>
     <string name="video_rotate_fit">适应视频旋转</string>
     <string name="video_rotate_screen">旋转屏幕</string>
     <string name="video_rotate_with_video">随视频旋转</string>
@@ -34,6 +35,8 @@
     <string name="music_added_to_playlist">已添加到「%1$s」</string>
     <string name="music_already_in_playlist">已在「%1$s」中</string>
     <string name="music_saved">已保存到音乐</string>
+    <string name="music_view_albums">专辑</string>
+    <string name="music_view_tracks">曲目</string>
     <string name="music_artists">艺术家</string>
     <string name="video_scanning_discs">正在扫描视频光盘 · %1$d%%</string>
     <string name="iso_play_dsd">播放 (DSD)</string>
@@ -105,6 +108,7 @@
     <string name="music_direct_stalled">USB 直通无法启动。本曲将使用 USB 混音输出。</string>
     <string name="music_direct_error">USB 直通设置失败（%1$s）。已改用 USB 混音输出。</string>
     <string name="music_tracks">%1$d 首曲目</string>
+    <string name="music_album_count">%1$d 张专辑</string>
     <string name="music_previous">上一首</string>
     <string name="music_next">下一首</string>
     <string name="music_previous_album">上一张专辑</string>
@@ -154,6 +158,8 @@
     <string name="music_append_album">将专辑添加到播放队列</string>
     <string name="music_remove_history">从历史记录中移除</string>
     <string name="music_track_number">曲目 %1$d</string>
+    <string name="video_center_stereo">立体声 · 中置</string>
+    <string name="video_boost_stereo">立体声 · 中置增强</string>
     <string name="video_dialogue_stereo">立体声 · 对白增强</string>
     <string name="video_night_stereo">立体声 · 夜间</string>
     <string name="video_mono">单声道</string>

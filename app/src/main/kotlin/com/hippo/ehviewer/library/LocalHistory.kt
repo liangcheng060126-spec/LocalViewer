@@ -11,6 +11,7 @@ import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.backup.musicAlbumKeyTag
 import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.webdav.WebDavRepository
+import com.hippo.ehviewer.webdav.isMediaServer
 import kotlinx.coroutines.flow.first
 // LocalLibrary used for archive path → library row history
 
@@ -112,8 +113,13 @@ object LocalHistory {
             else -> error("Expected a music file")
         }
         val directory = location.substringBeforeLast('/', location.substringBefore(PATH_SEP, ""))
+        val track = (target as? LocalHistoryTarget.WebDavFile)?.let { ServerLocation.parse(it.remotePath) }
         return BaseGalleryInfo(
-            gid = stableGalleryId(0L, "music:$token:$directory$PATH_SEP$albumKey"),
+            gid = if (target is LocalHistoryTarget.WebDavFile && track != null && track.album.isNotEmpty()) {
+                stableGalleryId(target.sourceId, "server-album:${track.service}:${track.album}")
+            } else {
+                stableGalleryId(0L, "music:$token:$directory$PATH_SEP$albumKey")
+            },
             token = token,
             title = title,
             category = HISTORY_FILE_CATEGORY_MUSIC,
@@ -224,7 +230,7 @@ object LocalHistory {
         val fromPath = path.substringAfterLast('\u0000')
             .substringAfterLast('/')
             .substringAfterLast('\\')
-        return fromPath.ifEmpty { info.title.orEmpty() }
+        return (if (info.token == WEBDAV_FILE_TOKEN) fromPath.serverLabel() else fromPath).ifEmpty { info.title.orEmpty() }
     }
 
     /**
@@ -419,7 +425,7 @@ object LocalHistory {
         val title = if (parentRel.isEmpty()) {
             WebDavRepository.load(sourceId)?.displayName ?: "WebDAV"
         } else {
-            parentRel.substringAfterLast('/')
+            serverLibraryViewParent(parentRel)?.serverLabel() ?: parentRel.substringAfterLast('/')
         }
         recordWebDavBrowseFolder(sourceId = sourceId, relativePath = parentRel, title = title)
     }
@@ -568,18 +574,30 @@ object LocalHistory {
     ) {
         val rel = normalizeRel(relativePath)
         val gid = stableGalleryId(sourceId, "webdav-browse:$rel")
-        val info = BaseGalleryInfo(
-            gid = gid,
+        val info = webDavBrowseFolderInfo(sourceId, rel, title, thumbKey = resolveThumbKey(gid, thumbKey), pages = pages)
+        EhDB.putHistoryInfo(info)
+    }
+
+    internal fun webDavBrowseFolderInfo(
+        sourceId: Long,
+        rel: String,
+        title: String,
+        thumbKey: String? = null,
+        category: Int = 3,
+        pages: Int = 0,
+    ): BaseGalleryInfo {
+        val clean = normalizeRel(rel)
+        return BaseGalleryInfo(
+            gid = stableGalleryId(sourceId, "webdav-browse:$clean"),
             token = WEBDAV_BROWSE_TOKEN,
-            title = title.ifBlank { rel.substringAfterLast('/').ifEmpty { "WebDAV" } },
-            thumbKey = resolveThumbKey(gid, thumbKey),
-            category = 3,
-            uploader = encodeWebDavBrowse(sourceId, rel),
+            title = title.ifBlank { clean.substringAfterLast('/').ifEmpty { "WebDAV" } }.serverLabel(),
+            thumbKey = thumbKey,
+            category = category,
+            uploader = encodeWebDavBrowse(sourceId, clean),
             rating = -1f,
             pages = pages,
             favoriteSlot = NOT_FAVORITED,
         )
-        EhDB.putHistoryInfo(info)
     }
 
     /**
@@ -1034,6 +1052,7 @@ object LocalHistory {
         title: String? = null,
         thumbKey: String? = null,
         confirmedVideo: Boolean = false,
+        discFolder: Boolean = false,
     ) {
         val name = title?.ifBlank { null }
             ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { "File" }
@@ -1047,6 +1066,7 @@ object LocalHistory {
             title = name,
             thumbKey = resolveThumbKey(gid, cover),
             category = if (isVideo) HISTORY_FILE_CATEGORY_VIDEO else HISTORY_FILE_CATEGORY_OTHER,
+            simpleTags = if (discFolder) listOf(com.hippo.ehviewer.ui.player.DISC_FOLDER_TAG) else emptyList(),
             uploader = path,
             rating = -1f,
             pages = 0,
@@ -1062,6 +1082,7 @@ object LocalHistory {
         title: String? = null,
         thumbKey: String? = null,
         confirmedVideo: Boolean = false,
+        discFolder: Boolean = false,
     ) {
         val rel = normalizeRel(remotePath)
         val name = title?.ifBlank { null }
@@ -1076,6 +1097,7 @@ object LocalHistory {
             title = name,
             thumbKey = resolveThumbKey(gid, cover),
             category = if (isVideo) HISTORY_FILE_CATEGORY_VIDEO else HISTORY_FILE_CATEGORY_OTHER,
+            simpleTags = if (discFolder) listOf(com.hippo.ehviewer.ui.player.DISC_FOLDER_TAG) else emptyList(),
             uploader = encodeSmbBrowse(sourceId, rel),
             rating = -1f,
             pages = 0,
@@ -1091,26 +1113,51 @@ object LocalHistory {
         title: String? = null,
         thumbKey: String? = null,
         confirmedVideo: Boolean = false,
+        discFolder: Boolean = false,
+        plexSeason: Boolean = false,
     ) {
         val rel = normalizeRel(remotePath)
         val name = title?.ifBlank { null }
             ?: rel.substringAfterLast('/').ifEmpty { "File" }
         val isVideo = confirmedVideo || isVideoFileName(name) || isVideoFileName(rel)
-        val cover = thumbKey
-            ?: if (isVideo) HistoryThumbKey.videoWebdav(sourceId, rel) else null
+        val cover = when {
+            thumbKey != null && !HistoryThumbKey.isVideoThumbKey(thumbKey) -> thumbKey
+            isVideo && WebDavRepository.load(sourceId)?.isMediaServer == true -> HistoryThumbKey.plexPoster(sourceId, rel)
+            thumbKey != null -> thumbKey
+            isVideo -> HistoryThumbKey.videoWebdav(sourceId, rel)
+            else -> null
+        }
         val gid = stableGalleryId(sourceId, "davf:$rel")
-        val hist = BaseGalleryInfo(
+        EhDB.putHistoryInfo(webDavFileInfo(sourceId, rel, name, resolveThumbKey(gid, cover), isVideo, discFolder, plexSeason))
+    }
+
+    internal fun webDavFileInfo(
+        sourceId: Long,
+        rel: String,
+        name: String,
+        cover: String?,
+        isVideo: Boolean,
+        discFolder: Boolean = false,
+        plexSeason: Boolean = false,
+        category: Int = if (isVideo) HISTORY_FILE_CATEGORY_VIDEO else HISTORY_FILE_CATEGORY_OTHER,
+    ): BaseGalleryInfo {
+        val gid = stableGalleryId(sourceId, "davf:$rel")
+        return BaseGalleryInfo(
             gid = gid,
             token = WEBDAV_FILE_TOKEN,
-            title = name,
-            thumbKey = resolveThumbKey(gid, cover),
-            category = if (isVideo) HISTORY_FILE_CATEGORY_VIDEO else HISTORY_FILE_CATEGORY_OTHER,
+            title = name.serverLabel(),
+            thumbKey = cover,
+            category = category,
+            simpleTags = when {
+                plexSeason -> listOf(com.hippo.ehviewer.ui.player.PLEX_SEASON_TAG)
+                discFolder -> listOf(com.hippo.ehviewer.ui.player.DISC_FOLDER_TAG)
+                else -> emptyList()
+            },
             uploader = encodeWebDavBrowse(sourceId, rel),
             rating = -1f,
             pages = 0,
             favoriteSlot = NOT_FAVORITED,
         )
-        EhDB.putHistoryInfo(hist)
     }
 
     /**
@@ -1179,7 +1226,7 @@ object LocalHistory {
 
     /** Drop history opened from a WebDAV source that is being deleted. */
     suspend fun deleteHistoryForWebDavSource(sourceId: Long) {
-        deleteMatchingHistory { historyOwnedByWebDavSource(it, sourceId) }
+        EhDB.deleteWebDavHistory(sourceId)
     }
 
     /**
@@ -1202,6 +1249,12 @@ object LocalHistory {
     private fun encodeLocalBrowse(rootId: Long, relativePath: String): String = "$rootId$PATH_SEP$relativePath"
 
     private fun encodeSmbBrowse(sourceId: Long, relativePath: String): String = "$sourceId$PATH_SEP$relativePath"
+
+    internal fun webDavHistoryPrefix(sourceId: Long): String = "$sourceId$PATH_SEP"
+
+    internal fun webDavHistoryPath(sourceId: Long, uploader: String?): String? = uploader
+        ?.takeIf { it.startsWith(webDavHistoryPrefix(sourceId)) }
+        ?.substringAfter(PATH_SEP)
 
     private fun encodeWebDavBrowse(sourceId: Long, relativePath: String): String = "$sourceId$PATH_SEP$relativePath"
 

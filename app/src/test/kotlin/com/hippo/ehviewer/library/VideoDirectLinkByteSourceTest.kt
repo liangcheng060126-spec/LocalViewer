@@ -1,12 +1,97 @@
 package com.hippo.ehviewer.library
 
+import com.hippo.ehviewer.library.videothumb.Ebml
+import com.hippo.ehviewer.ui.player.beginNetworkRead
+import com.hippo.ehviewer.webdav.MediaPolicyError
+import com.hippo.ehviewer.webdav.MediaServerHttpError
+import com.hippo.ehviewer.webdav.MediaServerReadError
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoDirectLinkByteSourceTest {
+    @Test
+    fun serverErrorReachesPlaybackThroughBothReadPaths() {
+        val source = object : ArchiveByteSource {
+            override val size = 1024L
+            override fun readAt(offset: Long, buf: ByteArray, off: Int, len: Int): Int = throw MediaServerHttpError(500)
+            override fun close() = Unit
+        }
+        VideoDirectLinkByteSource(source, knownSize = source.size).use { video ->
+            fun read() = video.readAt(0L, ByteArray(16), 0, 16)
+            assertEquals(500, assertThrows(MediaServerHttpError::class.java) { read() }.status)
+            video.beginNetworkRead(true, true, Long.MIN_VALUE, 0)
+            assertEquals(500, assertThrows(MediaServerHttpError::class.java) { read() }.status)
+        }
+    }
+
+    @Test
+    fun mediaReadFailureRetainsItsCauseInBothReadPaths() {
+        val failure = MediaPolicyError("Media route rejected")
+        val source = object : ArchiveByteSource {
+            override val size = 1024L
+            override fun readAt(offset: Long, buf: ByteArray, off: Int, len: Int): Int = throw MediaServerReadError(failure)
+            override fun close() = Unit
+        }
+        VideoDirectLinkByteSource(source, knownSize = source.size).use { video ->
+            fun read() = video.readAt(0L, ByteArray(16), 0, 16)
+            assertSame(failure, assertThrows(MediaServerReadError::class.java) { read() }.cause)
+            video.beginNetworkRead(true, true, Long.MIN_VALUE, 0)
+            assertSame(failure, assertThrows(MediaServerReadError::class.java) { read() }.cause)
+        }
+    }
+
+    @Test
+    fun matroskaOpenBuffersAttachmentAndShortCueJumps() {
+        val sample = listOf(File("../samples/Oshi.mkv"), File("samples/Oshi.mkv")).firstOrNull { it.isFile }
+        val input = sample?.let { RandomAccessFile(it, "r") }
+        val offsets = CopyOnWriteArrayList<Long>()
+        val source = object : ArchiveByteSource {
+            override val size = input?.length() ?: 1539356132L
+            override fun readAt(offset: Long, buf: ByteArray, off: Int, len: Int): Int {
+                offsets.add(offset)
+                if (input == null) return len
+                input.seek(offset)
+                return input.read(buf, off, len)
+            }
+            override fun close() {
+                input?.close()
+            }
+        }
+        VideoDirectLinkByteSource(source, knownSize = source.size).use { video ->
+            var previous = Long.MIN_VALUE
+            fun read(position: Long, count: Int): ByteArray {
+                video.beginNetworkRead(true, source.size - position > VideoDirectLinkByteSource.VIDEO_BLOCK, previous, position)
+                previous = position
+                video.warm(position, VideoDirectLinkByteSource.VIDEO_BLOCK)
+                val bytes = ByteArray(count)
+                assertEquals(count, video.readAt(position, bytes, 0, count))
+                return bytes
+            }
+            val header = read(0, 41655)
+            if (input != null) {
+                assertEquals(0x1941a469L, Ebml.id(header, 41647)?.value)
+                assertEquals(27009858L, Ebml.size(header, 41651)?.value)
+            }
+            val chapters = read(27051513L, 512)
+            val cues = read(1538450182L, 8)
+            repeat(128) { assertEquals(1, video.readAt(1538450190L + it, ByteArray(1), 0, 1)) }
+            val cluster = read(27051853L, 16)
+            if (input != null) {
+                assertEquals(0x1043a770L, Ebml.id(chapters, 0)?.value)
+                assertEquals(0x1c53bb6bL, Ebml.id(cues, 0)?.value)
+                assertEquals(0x1f43b675L, Ebml.id(cluster, 0)?.value)
+            }
+            assertEquals(listOf(0L, 27051513L, 1538450182L, 27051853L), offsets.toList())
+        }
+    }
+
     @Test
     fun seekDropsQueuedReadsBeforeDemand() {
         val lane = RecordingSource(size = 64L * 1024 * 1024)

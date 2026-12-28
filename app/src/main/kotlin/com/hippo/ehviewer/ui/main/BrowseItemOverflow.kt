@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import com.hippo.ehviewer.ui.player.InternalVideoSource
 import com.hippo.ehviewer.ui.player.discPlaylist
 import com.hippo.ehviewer.ui.player.discTrack
 import com.hippo.ehviewer.ui.screen.LocalExplorerPanel
+import com.hippo.ehviewer.ui.screen.folderModeLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -80,6 +82,9 @@ enum class BrowseOverflowPlacement {
  */
 data class BrowseOverflowActions(
     val kind: BrowseOverflowKind = BrowseOverflowKind.Common,
+    val serverItem: Boolean = false,
+    val folderModeTarget: com.hippo.ehviewer.library.BrowseFolderId? = null,
+    val relatedFolders: Map<Int, () -> Unit> = emptyMap(),
     val favorited: Boolean = false,
     val onFavorite: (() -> Unit)? = null,
     val manualHidden: Boolean = false,
@@ -101,6 +106,7 @@ data class BrowseOverflowActions(
     val onAddAlbum: (() -> Unit)? = null,
     val onAddTrack: (() -> Unit)? = null,
     val playlistSource: PlaylistSource? = null,
+    val onPreviewTracks: (() -> Unit)? = null,
     val musicOnly: Boolean = false,
     val onPlay: (() -> Unit)? = null,
     val onPlayDisc: (() -> Unit)? = null,
@@ -129,10 +135,15 @@ data class BrowseOverflowActions(
     val uploadSource: com.hippo.ehviewer.library.TransferLocation? = null,
     /** Keeps ZIP-member identity for removal when upload uses the backing archive. */
     val removalSource: com.hippo.ehviewer.library.TransferLocation? = null,
+    /** Catalog files may be read/exported but never mutated on their source. */
+    val fileOperationsWritable: Boolean = true,
     val resolveUpload: (suspend () -> com.hippo.ehviewer.library.TransferFile?)? = null,
     /** History write for Upload and Convert to, same as tapping the row open. */
     val recordOpen: (() -> Unit)? = null,
 )
+
+internal val BrowseOverflowActions.fileMutationSource
+    get() = (removalSource ?: uploadSource).takeIf { fileOperationsWritable }
 
 fun BrowseOverflowActions.manualHideable(
     folder: BrowseFolderId?,
@@ -157,8 +168,10 @@ fun BrowseItemOverflowButton(
     triggerLongClick: (() -> Unit)? = null,
     triggerTapInsteadOfMenu: (() -> Unit)? = null,
     triggerMenuOnLongClick: Boolean = false,
+    expandedState: MutableState<Boolean>? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menuState: MutableState<Boolean> = expandedState ?: remember { mutableStateOf(false) }
+    var expanded by menuState
     var convertMenu by remember { mutableStateOf(false) }
     var resolvedManualHidden by remember(actions.manualHidden, actions.resolveManualHidden) {
         mutableStateOf(actions.manualHidden)
@@ -174,7 +187,7 @@ fun BrowseItemOverflowButton(
     val saveTransfer = rememberSaveToTransferPicker()
     val useTrashBin by Settings.useTrashBin.collectAsState()
     val enableFileDeletion by Settings.enableFileDeletion.collectAsState()
-    val removalSource = actions.removalSource ?: actions.uploadSource
+    val removalSource = actions.fileMutationSource
     val galleryRemoval = actions.kind == BrowseOverflowKind.Gallery
     val removalAction = if (useTrashBin) FileRemovalAction.Trash else FileRemovalAction.Delete
     val confirmDelete = rememberNetworkDeleteConfirmation(removalAction)
@@ -288,6 +301,19 @@ fun BrowseItemOverflowButton(
                 convertMenu = false
                 (action ?: actions.onUnsupported)()
             }
+            val modeTarget = actions.folderModeTarget
+            if (modeTarget != null && !convertMenu) {
+                val modes = com.hippo.ehviewer.library.BrowseModePersist
+                val saved by com.hippo.ehviewer.Settings.persistBrowseModes.collectAsState()
+                val selected = remember(modeTarget, saved) { modes.resolve(modeTarget)?.effective }
+                ChoiceSubmenu(
+                    title = stringResource(com.hippo.ehviewer.R.string.browse_folder_mode),
+                    selected = selected ?: com.hippo.ehviewer.library.BrowseContentMode.Auto,
+                    choices = com.hippo.ehviewer.library.BrowseContentMode.entries,
+                    label = { stringResource(it.folderModeLabel) },
+                    onSelect = { mode -> modes.set(modeTarget, mode) },
+                )
+            }
             if (convertMenu && canConvert) {
                 val convert = actions.convertStill
                 DropdownMenuItem(
@@ -388,6 +414,15 @@ fun BrowseItemOverflowButton(
                     DropdownMenuItem(text = { Text(stringResource(R.string.browse_copy_url)) }, onClick = { externalIso(true) })
                 }
             }
+            for ((label, open) in actions.relatedFolders) {
+                DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = { run(open) })
+            }
+            actions.onPreviewTracks?.let { preview ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(AppR.string.music_view_tracks)) },
+                    onClick = { run(preview) },
+                )
+            }
             if (actions.onAddAlbum != null) {
                 if (iso == null) {
                     DropdownMenuItem(
@@ -450,10 +485,12 @@ fun BrowseItemOverflowButton(
                             onClick = { run(actions.onPlay) },
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browse_external_player)) },
-                        onClick = { run(actions.onExternalPlayer) },
-                    )
+                    if (!actions.serverItem || actions.onExternalPlayer != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.browse_external_player)) },
+                            onClick = { run(actions.onExternalPlayer) },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.browse_copy_url)) },
                         onClick = { run(actions.onCopyUrl) },
@@ -557,7 +594,7 @@ fun BrowseItemOverflowButton(
                     onClick = { beginUpload(saveQuick = false) },
                 )
             }
-            if (enableFileDeletion && removalSource?.let {
+            if (!actions.serverItem && enableFileDeletion && removalSource?.let {
                     com.hippo.ehviewer.library.canRemoveItem(it, removalAction)
                 } == true
             ) {
@@ -642,7 +679,7 @@ fun BrowseItemOverflowButton(
                     onClick = { run(actions.onSaveToPaths) },
                 )
             }
-            if (actions.uploadSource != null || actions.resolveUpload != null) {
+            if (!actions.serverItem && (actions.uploadSource != null || actions.resolveUpload != null)) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.browse_save_to_upload)) },
                     onClick = { beginUpload(saveQuick = true) },

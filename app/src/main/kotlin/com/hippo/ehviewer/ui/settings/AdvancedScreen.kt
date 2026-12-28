@@ -139,6 +139,11 @@ fun AnimatedVisibilityScope.AdvancedScreen(navigator: DestinationsNavigator) = S
                 }
             }
             SwitchPreference(
+                title = stringResource(R.string.allow_implicit_http_connections),
+                summary = stringResource(R.string.allow_implicit_http_connections_summary),
+                state = Settings.allowImplicitHttpConnections.asMutableState(),
+            )
+            SwitchPreference(
                 title = stringResource(id = R.string.settings_advanced_save_crash_log),
                 summary = stringResource(id = R.string.settings_advanced_save_crash_log_summary),
                 state = Settings.saveCrashLog.asMutableState(),
@@ -298,6 +303,10 @@ fun AnimatedVisibilityScope.AdvancedScreen(navigator: DestinationsNavigator) = S
                 title = stringResource(id = R.string.settings_smb_connection_notices),
                 state = Settings.smbConnectionNotices.asMutableState(),
             )
+            SwitchPreference(
+                title = stringResource(id = R.string.settings_plex_connection_notices),
+                state = Settings.plexConnectionNotices.asMutableState(),
+            )
             SimpleMenuPreferenceInt(
                 title = stringResource(id = R.string.settings_advanced_read_cache_size),
                 summary = stringResource(id = R.string.settings_advanced_read_cache_size_summary),
@@ -360,6 +369,24 @@ fun AnimatedVisibilityScope.AdvancedScreen(navigator: DestinationsNavigator) = S
                 entryValueRes = com.hippo.ehviewer.R.array.webdav_download_slots_entry_values,
                 state = webDavDownloads,
             )
+            if (BuildConfig.RELEASE_CHANNEL in setOf("alist", "openlist", "googleplay")) {
+                val alistListing = Settings.alistWebDavConcurrentListing.asMutableState()
+                SimpleMenuPreferenceInt(
+                    title = stringResource(id = R.string.settings_alist_webdav_concurrent_listing),
+                    summary = stringResource(id = R.string.settings_webdav_concurrent_listing_summary, alistListing.value),
+                    entry = com.hippo.ehviewer.R.array.webdav_concurrent_listing_entries,
+                    entryValueRes = com.hippo.ehviewer.R.array.webdav_concurrent_listing_entry_values,
+                    state = alistListing,
+                )
+                val alistDownloads = Settings.alistWebDavDownloadSlots.asMutableState()
+                SimpleMenuPreferenceInt(
+                    title = stringResource(id = R.string.settings_alist_webdav_download_slots),
+                    summary = stringResource(id = R.string.settings_webdav_download_slots_summary, alistDownloads.value),
+                    entry = com.hippo.ehviewer.R.array.webdav_download_slots_entries,
+                    entryValueRes = com.hippo.ehviewer.R.array.webdav_download_slots_entry_values,
+                    state = alistDownloads,
+                )
+            }
             SwitchPreference(
                 title = stringResource(id = R.string.settings_advanced_webdav_insecure_tls),
                 state = Settings.webDavInsecureTls.asMutableState(),

@@ -17,6 +17,49 @@ import org.junit.Test
 
 class FolderIndexDiskTest {
     @Test
+    fun serverLayoutRejectsBrowseMetadataAndListings() = withDisk { browse ->
+        val server = FolderIndexDisk(browse.sourceDir, FolderIndexDisk.SERVER_LAYOUT_VERSION)
+        assertTrue(browse.writeMeta("browse"))
+        assertTrue(browse.writeListing("", emptyList()))
+        assertNull(server.readMeta())
+        assertNull(server.readListing(""))
+
+        assertTrue(server.writeMeta("server"))
+        assertTrue(server.writeListing("", emptyList()))
+        assertEquals(FolderIndexDisk.SERVER_LAYOUT_VERSION, server.readMeta()?.version)
+        assertEquals(emptyList<BrowseEntryRemote>(), server.readListing(""))
+        assertNull(browse.readMeta())
+        assertNull(browse.readListing(""))
+    }
+
+    @Test
+    fun serverLibraryEpisodeAndTrackMetadataSurviveReload() = withDisk { disk ->
+        val rows = listOf(
+            BrowseEntryRemote.Directory(
+                "TV",
+                hasVideo = true,
+                hasGallery = false,
+                presence = DirPresence.Navigable,
+                library = MediaLibrary.TV,
+                addedAtMs = 90,
+            ),
+            BrowseEntryRemote.VideoFile(
+                "Episode.mkv",
+                plexKind = PlexKind.Episode,
+                caption = CatalogCaption("Episode", "Series", movie = true, poster = true, relations = ServerItemRelations(showId = "17", seasonId = "22")),
+                plexMetadata = PlexMetadata(addedAtMs = 80, viewOffsetMs = 3200),
+            ),
+            BrowseEntryRemote.RegularFile(
+                "Track.flac",
+                addedAtMs = 70,
+                caption = CatalogCaption("Track", "Band", relations = ServerItemRelations(albumId = "30", artistIds = listOf("40", "50"))),
+            ),
+        )
+        assertTrue(disk.writeListing("", rows))
+        assertEquals(rows, FolderIndexDisk(disk.sourceDir).readListing(""))
+    }
+
+    @Test
     fun sacdTagsFollowTheRawVideoCandidateStamp() = withDisk { disk ->
         val iso = BrowseEntryRemote.VideoFile("album.ISO", size = 1234, lastModifiedMs = 42)
         val saved = IndexedMusic(iso.size, iso.lastModifiedMs, com.hippo.ehviewer.ui.music.MusicTags(album = "Album"))
@@ -277,7 +320,7 @@ class FolderIndexDiskTest {
         file.parentFile?.mkdirs()
         file.writeText(
             """
-            {"version":${FolderIndexDisk.LAYOUT_VERSION},"dir":"legacy","entries":[
+            {"version":${FolderIndexDisk.BROWSE_LAYOUT_VERSION},"dir":"legacy","entries":[
               {"kind":"folder_gallery","name":"Gal","relativeName":"","pageCount":2,
                "coverFileName":"a.jpg","imageFileNames":["a.jpg","b.jpg"]},
               {"kind":"file","name":"a.jpg","fileName":"a.jpg","size":11},

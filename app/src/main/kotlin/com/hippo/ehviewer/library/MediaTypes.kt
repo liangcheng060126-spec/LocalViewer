@@ -281,7 +281,7 @@ fun isArchiveFileName(name: String): Boolean {
  */
 val VIDEO_EXTENSIONS = setOf(
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "asf", "flv", "rm", "rmvb",
-    "ts", "m2ts", "mts", "3gp", "mpg", "mpeg", "vob", "ogv", "mpls", "ifo",
+    "ts", "m2ts", "mts", "mpegts", "3gp", "mpg", "mpeg", "vob", "ogv", "mpls", "ifo",
 )
 
 /**
@@ -405,7 +405,7 @@ fun mimeTypeForFileName(name: String): String {
             "asf" -> "video/x-ms-asf"
             "flv" -> "video/x-flv"
             "rm", "rmvb" -> "video/vnd.rn-realvideo"
-            "ts", "m2ts", "mts" -> "video/mp2t"
+            "ts", "m2ts", "mts", "mpegts" -> "video/mp2t"
             "3gp" -> "video/3gpp"
             "mpg", "mpeg", "vob" -> "video/mpeg"
             "ogv" -> "video/ogg"
@@ -564,6 +564,12 @@ fun naturalCompare(a: String, b: String, startA: Int = 0, startB: Int = 0): Int 
     var j = startB
     val na = a.length
     val nb = b.length
+    // Group leading punctuation and symbols before numbered and lettered names.
+    if (i < na && j < nb) {
+        val wordA = Character.isLetterOrDigit(a.codePointAt(i))
+        val wordB = Character.isLetterOrDigit(b.codePointAt(j))
+        if (wordA != wordB) return wordA.compareTo(wordB)
+    }
     while (i < na && j < nb) {
         val ca = a[i]
         val cb = b[j]

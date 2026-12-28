@@ -2,8 +2,6 @@ package com.hippo.ehviewer.ui.screen
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-import android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +34,7 @@ import com.hippo.ehviewer.library.AddRootResult
 import com.hippo.ehviewer.library.BrowseFavorites
 import com.hippo.ehviewer.library.LocalLibrary
 import com.hippo.ehviewer.library.displayNameForTreeUri
+import com.hippo.ehviewer.library.persistLibraryTreePermission
 import com.hippo.ehviewer.smb.SmbGateway
 import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.ui.MainActivity
@@ -47,8 +46,6 @@ import com.hippo.ehviewer.webdav.WebDavRepository
 import kotlinx.coroutines.CoroutineScope
 import moe.tarsin.snackbar
 import moe.tarsin.string
-
-private const val URI_FLAGS = FLAG_GRANT_READ_URI_PERMISSION or FLAG_GRANT_WRITE_URI_PERMISSION
 
 /** Owns the launchers and editors used by the Library add-source dialog. */
 @Composable
@@ -64,6 +61,7 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
     var mediaDenied by remember { mutableStateOf(false) }
     var smbEditor by remember { mutableStateOf<SmbEditorState?>(null) }
     var webDavEditor by remember { mutableStateOf<WebDavEditorState?>(null) }
+    var showNetworkSourceChooser by remember { mutableStateOf(false) }
 
     LaunchedEffect(mediaDenied) {
         if (mediaDenied) {
@@ -99,7 +97,7 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
         val accessMode = pendingSafAccessMode
         launchIO {
             runCatching {
-                context.contentResolver.takePersistableUriPermission(treeUri, URI_FLAGS)
+                context.persistLibraryTreePermission(treeUri)
                 val documentUri = DocumentsContract.buildDocumentUriUsingTree(
                     treeUri,
                     DocumentsContract.getTreeDocumentId(treeUri),
@@ -145,6 +143,7 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
             onDismiss = onDismiss,
             onChooseSmb = { smbEditor = SmbEditorState() },
             onChooseWebDav = { webDavEditor = WebDavEditorState() },
+            onChooseCatalog = { showNetworkSourceChooser = true },
             onChooseAlist = {
                 Toast.makeText(context, R.string.openlist_download_hint, Toast.LENGTH_LONG).show()
                 val release = "https://github.com/zmz125000/LocalViewer/releases/latest"
@@ -158,6 +157,13 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
         )
     }
 
+    if (showNetworkSourceChooser) {
+        NetworkSourceChooser(
+            onDismiss = { showNetworkSourceChooser = false },
+            onChooseCatalog = { webDavEditor = it },
+        )
+    }
+
     smbEditor?.let { state ->
         SmbEditDialog(
             state = state,
@@ -167,6 +173,7 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
                 launchIO {
                     val id = SmbRepository.add(
                         displayName = saved.resolvedDisplayName(),
+                        easytierHost = saved.easytierHost,
                         host = saved.host,
                         port = saved.port.toIntOrNull() ?: 445,
                         share = share,
@@ -185,16 +192,19 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
     }
 
     webDavEditor?.let { state ->
-        WebDavEditDialog(
+        RemoteSourceEditDialog(
             state = state,
             onDismiss = { webDavEditor = null },
             onSave = { saved, password ->
                 launchIO {
                     val id = WebDavRepository.add(
                         displayName = saved.resolvedDisplayName(),
+                        easytierHost = saved.easytierHost,
                         baseUrl = saved.baseUrl,
                         pathPrefix = saved.pathPrefix,
                         username = saved.username,
+                        alternateServerUrl = saved.alternateServerUrl,
+                        mediaServerId = saved.mediaServerId,
                         password = password,
                     )
                     BrowseFavorites.addWebDav(id)
@@ -202,7 +212,6 @@ fun LibraryAddMediaSourceFlow(showDialog: Boolean, onDismiss: () -> Unit, onMusi
                 webDavEditor = null
             },
             onTest = { testState, password, messages -> testWebDavSource(testState, password, messages) },
-            onDelete = null,
         )
     }
 }
@@ -217,6 +226,7 @@ private fun testSmbSource(state: SmbEditorState, password: String, messages: Sna
         }
         val entity = SmbSourceEntity(
             id = state.id, displayName = state.resolvedDisplayName(), host = state.host.trim(),
+            easytierHost = state.easytierHost.trim(),
             port = state.port.toIntOrNull() ?: 445, share = share, pathPrefix = pathPrefix,
             username = state.username, domain = state.domain, addedAt = 0L,
         )
@@ -240,8 +250,11 @@ private fun testWebDavSource(state: WebDavEditorState, password: String, message
             id = state.id,
             displayName = state.resolvedDisplayName(),
             baseUrl = state.baseUrl.trim(),
+            easytierHost = state.easytierHost.trim(),
             pathPrefix = state.pathPrefix,
             username = state.username,
+            alternateServerUrl = state.alternateServerUrl,
+            mediaServerId = state.mediaServerId,
             addedAt = 0L,
         )
         val result = WebDavClient.testConnection(entity, password)

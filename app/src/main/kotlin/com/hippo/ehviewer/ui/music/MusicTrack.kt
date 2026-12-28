@@ -7,6 +7,7 @@ import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.library.ArchiveByteSource
 import com.hippo.ehviewer.library.ArchiveCoverCache
 import com.hippo.ehviewer.library.ReadAheadArchiveByteSource
+import com.hippo.ehviewer.library.ServerLocation
 import com.hippo.ehviewer.library.SidecarAudioTracks
 import com.hippo.ehviewer.library.openLocalArchiveByteSource
 import com.hippo.ehviewer.smb.SmbArchiveByteSource
@@ -37,10 +38,11 @@ internal data class MusicTrack(
     val preferEmbedded: Boolean = false,
     val multiFileCue: Boolean = false,
     val indexedTags: MusicTags? = null,
+    val serverRelations: com.hippo.ehviewer.library.ServerItemRelations? = null,
 ) {
     val useFolderCover get() = cover != null && !preferEmbedded
 
-    fun open(sticky: Boolean = false, readahead: Boolean = true): ArchiveByteSource = when (source) {
+    fun open(sticky: Boolean = false, readahead: Boolean = true, playback: Boolean = false): ArchiveByteSource = when (source) {
         is BrowseCover.Local -> openLocalArchiveByteSource(source.path) ?: throw IOException(name)
         is BrowseCover.Smb -> SmbArchiveByteSource(
             runBlocking { SmbRepository.load(source.sourceId) } ?: throw IOException(name),
@@ -61,6 +63,7 @@ internal data class MusicTrack(
             pipeline = false,
             readahead = readahead,
             stickySession = sticky,
+            playback = playback,
             readTimeoutMs = if (sticky && readahead) MUSIC_READ_TIMEOUT_MS else null,
             knownSize = size.takeIf { it > 0 } ?: -1L,
             preferSequential = sticky,
@@ -70,7 +73,7 @@ internal data class MusicTrack(
     }
 
     fun playbackSource(sticky: Boolean = true, dop: Boolean = false, pcmRates: List<Int> = emptyList(), nativeDsd: Boolean = false, pcmChannels: List<Int> = emptyList()): ArchiveByteSource {
-        val raw = open(sticky)
+        val raw = open(sticky, playback = true)
         try {
             return when (name.substringAfterLast('.').lowercase()) {
                 "dsf" -> DsfPcmSource(raw, dop, pcmRates = pcmRates, nativeDsd = nativeDsd, pcmChannels = pcmChannels)
@@ -229,6 +232,11 @@ internal fun <T> groupMusicTags(tags: Map<T, MusicTags>, folders: Map<T, String>
 
 private suspend fun MusicTrack.queueAlbumKey(): Any {
     val disc = playlist ?: this
+    val remote = source as? BrowseCover.WebDav
+    if (remote != null) {
+        val ref = ServerLocation.parse(remote.remoteRelativeFile)
+        if (ref != null && ref.album.isNotEmpty()) return Triple(remote.sourceId, ref.service, ref.album)
+    }
     if (disc.isDisc || disc.name.endsWith(".cue", true)) return disc.source
     val tags = if (entry == null && indexedTags != null) indexedTags else displayTags(ProbePriority.Grouping)
     if (!tags.cue.isNullOrEmpty() && playlist == null) return source

@@ -59,9 +59,11 @@ import com.hippo.ehviewer.ui.main.FolderSelectHost
 import com.hippo.ehviewer.ui.main.GalleryGridDefaults
 import com.hippo.ehviewer.ui.main.GridCoverCaptionColor
 import com.hippo.ehviewer.ui.main.browseFileExtensionLabel
+import com.hippo.ehviewer.ui.main.browseItems
 import com.hippo.ehviewer.ui.main.hiddenBadge
 import com.hippo.ehviewer.ui.main.toPick
 import com.hippo.ehviewer.ui.player.InternalVideoSource
+import com.hippo.ehviewer.ui.screen.RECENT_TOP_MIN_SIZE
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -222,6 +224,7 @@ internal class MusicFolder<T>(
     val sortTags: Map<T, MusicSortTags> = emptyMap(),
     tagOrder: Int = 0,
     val awaitingInitialSort: Boolean = false,
+    lastOpened: Map<in T, Long> = emptyMap<T, Long>(),
 ) {
     val cueAlbums = if (fileListing) emptyMap() else cuePreviews.mapNotNull { (file, preview) -> preview.album?.let { file to it } }.toMap()
 
@@ -235,7 +238,9 @@ internal class MusicFolder<T>(
         }
     }
     val discAlbums = tracks.filter { (file, track) -> track.isDisc || file in cueAlbums }.keys
-    val playlists = tracks.filter { (file, track) -> isPlaylist(track.name) && file !in discAlbums && (fileListing || !track.name.endsWith(".cue", true) || file in cuePreviews) }.keys.toList()
+    val playlists = tracks.filter { (file, track) -> isPlaylist(track.name) && file !in discAlbums && (fileListing || !track.name.endsWith(".cue", true) || file in cuePreviews) }.keys.toList().let { files ->
+        if (files.size <= RECENT_TOP_MIN_SIZE || lastOpened.isEmpty()) files else files.sortedByDescending { lastOpened[it] ?: 0L }
+    }
     val musicFiles = tracks.filter { (file, track) -> file in discAlbums || (!isPlaylist(track.name) && track.source !in ripSources) }.keys.toList()
     fun playlistSource(file: T): PlaylistSource? {
         val track = tracks[file] ?: return null
@@ -271,6 +276,8 @@ internal class MusicFolder<T>(
                 left.compare(right, tagOrder)
             }
         }
+    }.let { rows ->
+        if (rows.size <= RECENT_TOP_MIN_SIZE || lastOpened.isEmpty()) rows else rows.sortedByDescending { group -> group.maxOfOrNull { lastOpened[it] ?: 0L } ?: 0L }
     }
 
     val queue = rows.flatten().filterNot { it in discAlbums }.map { tracks.getValue(it) }
@@ -437,6 +444,7 @@ internal fun <T> rememberMusicFolder(
     group: Boolean,
     fileListing: Boolean,
     musicMode: Boolean,
+    tagSort: Int = 0,
     promotion: (T) -> com.hippo.ehviewer.library.PromotedMusic?,
     covers: List<T>,
     enabled: Boolean,
@@ -447,16 +455,18 @@ internal fun <T> rememberMusicFolder(
     fileFolder: ((T) -> MusicFolderKey)? = null,
     collectAlbumTags: Boolean = false,
     indexedTags: ((T) -> MusicTags?)? = null,
+    trackCover: ((T) -> BrowseCover?)? = null,
+    lastOpened: Map<in T, Long> = emptyMap<T, Long>(),
 ): MusicFolder<T> {
     val promoted = remember(files) { files.mapNotNull { file -> promotion(file)?.let { file to it.folder } }.toMap() }
-    val tracks = remember(files, source, covers, folderKey, fileFolder, indexedTags) {
+    val tracks = remember(files, source, covers, folderKey, fileFolder, indexedTags, trackCover) {
         val cover = musicCover(covers.associateBy(name))?.let(source)
         files.filter { isMusic(name(it)) || isPlaylist(name(it)) }.mapNotNull {
             val location = source(it)
             if (location is BrowseCover.Local || location is BrowseCover.Smb || location is BrowseCover.WebDav) {
                 val origin = promotion(it)
                 val key = fileFolder?.invoke(it) ?: if (origin == null) folderKey else folderKey?.copy(dir = listOf(folderKey.dir, origin.folder).filter(String::isNotEmpty).joinToString("/"))
-                val artwork = if (origin == null) cover else origin.cover?.let { location.sibling(it) }
+                val artwork = if (origin == null) trackCover?.invoke(it) ?: cover else origin.cover?.let { location.sibling(it) }
                 it to MusicTrack(name(it), location, size(it), modified(it), artwork, folderKey = key, indexedTags = indexedTags?.invoke(it))
             } else {
                 null
@@ -503,7 +513,6 @@ internal fun <T> rememberMusicFolder(
         val cuePreviews = remember(local?.previews, children?.previews) {
             local?.previews.orEmpty() + children?.previews.orEmpty()
         }
-        val tagSort by Settings.musicTagSort.collectAsState()
         val order = if (musicMode) tagSort else 0
         // A saved tag sort needs metadata before the first frame of music rows.
         // A manual sort can keep the existing rows visible and animate into place.
@@ -581,7 +590,7 @@ internal fun <T> rememberMusicFolder(
             }
         }
         val resolved = remember(displayed) { displayed?.let { tracks.withAlbumCovers(it) } ?: tracks }
-        remember(group, displayed, cuePreviews, sortTags, order, grouping) {
+        remember(group, displayed, cuePreviews, sortTags, order, grouping, lastOpened) {
             val groups = when {
                 !group -> initial
                 displayed != null -> displayed
@@ -597,6 +606,7 @@ internal fun <T> rememberMusicFolder(
             }
             MusicFolder(
                 resolved, groups, enabled, grouped, !ready || grouping, promoted, previews, fileListing, sortTags.orEmpty(), order,
+                lastOpened = lastOpened,
                 awaitingInitialSort = enteredWithTagSort && needTags && sortTags == null,
             )
         }
@@ -616,7 +626,7 @@ internal fun <T : BrowseVisibility> LazyGridScope.musicAlbums(
     key: (T) -> String,
     render: @Composable (T, Boolean, Boolean, Modifier) -> Unit,
 ) {
-    items(folder.rows, key = { key(it.first()) }) { entries ->
+    browseItems(folder.rows, key = { key(it.first()) }) { entries ->
         val modifier = if (animateItems) Modifier.animateItem() else Modifier
         val first = entries.first()
         if (!folder.grouped || first in folder.discAlbums || (entries.size == 1 && first !in folder.promoted)) {

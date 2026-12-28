@@ -9,6 +9,7 @@ import com.hippo.ehviewer.library.NetworkFolderIndexCache
 import com.hippo.ehviewer.library.localLibraryDb
 import kotlin.time.Clock
 import kotlinx.coroutines.flow.Flow
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 object WebDavRepository {
     private val dao get() = localLibraryDb.webDavSourceDao()
@@ -26,16 +27,22 @@ object WebDavRepository {
         pathPrefix: String,
         username: String,
         password: String,
+        easytierHost: String = "",
+        alternateServerUrl: String = "",
+        mediaServerId: String = "",
     ): Long = withIOContext {
-        val normalized = WebDavClient.normalizeBaseUrl(baseUrl)
+        val normalized = validatedSourceUrl(baseUrl)
         val id = dao.insert(
             WebDavSourceEntity(
                 displayName = displayName.ifBlank {
                     runCatching { java.net.URI(normalized).host }.getOrNull().orEmpty().ifBlank { normalized }
                 },
                 baseUrl = normalized,
+                easytierHost = easytierHost.trim(),
                 pathPrefix = pathPrefix.trim().trim('/'),
                 username = username,
+                alternateServerUrl = alternateServerUrl,
+                mediaServerId = mediaServerId,
                 addedAt = Clock.System.now().toEpochMilliseconds(),
             ),
         )
@@ -43,18 +50,35 @@ object WebDavRepository {
         id
     }
 
-    suspend fun update(source: WebDavSourceEntity, password: String?) = withIOContext {
+    /** Returns true when a different media server or account was added as a separate source. */
+    suspend fun update(source: WebDavSourceEntity, password: String?): Boolean = withIOContext {
         val normalized = source.copy(
-            baseUrl = WebDavClient.normalizeBaseUrl(source.baseUrl),
+            baseUrl = validatedSourceUrl(source.baseUrl),
+            easytierHost = source.easytierHost.trim(),
             pathPrefix = source.pathPrefix.trim().trim('/'),
         )
-        WebDavClient.invalidateConnection(source)
+        val previous = load(source.id) ?: return@withIOContext false
+        if (changedCatalogBinding(previous, normalized)) {
+            add(
+                displayName = normalized.displayName,
+                baseUrl = normalized.baseUrl,
+                pathPrefix = normalized.pathPrefix,
+                username = normalized.username,
+                password = requireNotNull(password),
+                easytierHost = normalized.easytierHost,
+                alternateServerUrl = normalized.alternateServerUrl,
+                mediaServerId = normalized.mediaServerId,
+            )
+            return@withIOContext true
+        }
+        WebDavClient.invalidateConnection(previous)
         dao.update(normalized)
         if (password != null) {
             WebDavPasswordStore.set(source.id, password)
         }
         BrowseSession.invalidateWebDavListing(source.id)
         BrowseSession.clearWebDavSegments(source.id)
+        false
     }
 
     suspend fun delete(source: WebDavSourceEntity) = withIOContext {
@@ -81,4 +105,22 @@ object WebDavRepository {
         val src = load(id) ?: return@withIOContext
         dao.update(src.copy(lastError = message.take(500)))
     }
+}
+
+internal fun changedCatalogBinding(previous: WebDavSourceEntity, next: WebDavSourceEntity): Boolean {
+    if (!previous.isCatalog && !next.isCatalog) return false
+    if (previous.isPlex && next.isPlex) {
+        return previous.baseUrl.linkedPlexId() != next.baseUrl.linkedPlexId() || previous.pathPrefix != next.pathPrefix
+    }
+    if (previous.baseUrl != next.baseUrl || previous.pathPrefix != next.pathPrefix) return true
+    return (previous.isNavidrome || previous.isOpds) && previous.username != next.username
+}
+
+internal fun validatedSourceUrl(input: String): String {
+    val normalized = WebDavClient.normalizeBaseUrl(input)
+    if (normalized.endsWith(OPDS_MARKER)) {
+        val url = normalized.removeSuffix(OPDS_MARKER).toHttpUrl()
+        require(url.username.isEmpty() && url.password.isEmpty()) { "Use the separate OPDS credential fields" }
+    }
+    return normalized
 }

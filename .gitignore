@@ -26,3 +26,4 @@ plan.md
 /app/keystore/*.jks
 /.local-backup/
 /.upstream/
+/artwork

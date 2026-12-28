@@ -83,11 +83,11 @@ android {
 
     defaultConfig {
         applicationId = "moe.tarsin.localviewer"
-        versionCode = 54
+        versionCode = 55
         versionName = if (snapshot) {
-            "1.14.25.2-SNAPSHOT"
+            "1.14.28.1-SNAPSHOT"
         } else {
-            "1.14.25.2"
+            "1.14.28.1"
         }
         buildConfigField("boolean", "SNAPSHOT", "$snapshot")
         buildConfigField("boolean", "JXL_ENCODER_ENABLED", "$jxlEncoderEnabled")
@@ -99,7 +99,7 @@ android {
             }
         }
         buildConfigField("String", "RAW_VERSION_NAME", "\"$versionName\"")
-        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.25\"")
+        buildConfigField("String", "UPSTREAM_VERSION_NAME", "\"1.14.28\"")
         buildConfigField("String", "COMMIT_SHA", "\"$commitSha\"")
         buildConfigField("long", "COMMIT_TIME", commitTime)
         buildConfigField("String", "REPO_NAME", "\"$repoName\"")
@@ -284,6 +284,8 @@ dependencies {
 
     // Built-in video player (PlayerView controls); local/network via StreamDocumentProvider.
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.inspector.frame)
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.ui)

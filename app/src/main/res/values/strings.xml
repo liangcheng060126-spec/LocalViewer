@@ -9,6 +9,7 @@
     <string name="video_loop_next">Next</string>
     <string name="video_loop_exit">Exit</string>
     <string name="video_rotate_mode">Rotate mode</string>
+    <string name="video_aspect_ratio">Aspect ratio</string>
     <string name="video_rotate_fit">Rotate fit</string>
     <string name="video_rotate_screen">Rotate screen</string>
     <string name="video_rotate_with_video">Rotate with video</string>
@@ -35,12 +36,16 @@
     <string name="music_added_to_playlist">Added to %1$s</string>
     <string name="music_already_in_playlist">Already in %1$s</string>
     <string name="music_saved">Saved to Music</string>
+    <string name="music_view_albums">Albums</string>
+    <string name="music_view_tracks">Tracks</string>
     <string name="music_artists">Artists</string>
     <string name="video_scanning_discs">Scanning video discs · %1$d%%</string>
     <string name="iso_play_dsd">Play (DSD)</string>
     <string name="iso_play_dvd">Play (DVD)</string>
     <string name="video_disc_error">Could not open disc playlist</string>
     <string name="music_reading_tags">Reading music tags · %1$d/%2$d</string>
+    <string name="browse_folder_mode">Folder mode</string>
+    <string name="music_album_genres">Genres</string>
     <string name="music_playlists">Playlists</string>
     <string name="music_add_to_playlist">Add to playlist</string>
     <string name="music_create_playlist">Create playlist</string>
@@ -89,6 +94,8 @@
     <string name="history_filter_video">Video</string>
     <string name="history_filter_music">Music</string>
     <string name="history_filter_ebook">Ebook</string>
+    <string name="history_filter_opds" translatable="false">OPDS</string>
+    <string name="history_filter_plex" translatable="false">Plex</string>
     <string name="history_filter_file">File</string>
     <string name="music_usb_host_warning">Turn down your amplifier or headphones first. DAC volume defaults to −10 dB and is remembered per model. This mode bypasses Android volume controls and takes exclusive access to the USB audio interface. Play DSD files only on a DoP-capable DAC to avoid noise.</string>
     <string name="music_usb_unity_warning">Lower the external amplifier volume first. DoP sets USB master volume to 0 dB (full level) during playback. Android and player volume controls will not work. Use only a DoP-capable DAC with independent volume control. An unsupported DAC may output loud noise.</string>
@@ -107,6 +114,7 @@
     <string name="music_direct_stalled">USB Direct could not start. Using mixed USB audio for this track.</string>
     <string name="music_direct_error">USB Direct setup failed (%1$s). Using mixed USB audio.</string>
     <string name="music_tracks">%1$d tracks</string>
+    <string name="music_album_count">%1$d albums</string>
     <string name="music_previous">Previous track</string>
     <string name="music_next">Next track</string>
     <string name="music_previous_album">Previous album</string>
@@ -156,6 +164,8 @@
     <string name="music_append_album">Add album to queue</string>
     <string name="music_remove_history">Remove from history</string>
     <string name="music_track_number">Track %1$d</string>
+    <string name="video_center_stereo">Stereo · Center</string>
+    <string name="video_boost_stereo">Stereo · Boost</string>
     <string name="video_dialogue_stereo">Stereo · Dialogue</string>
     <string name="video_night_stereo">Stereo · Night</string>
     <string name="video_mono">Mono</string>

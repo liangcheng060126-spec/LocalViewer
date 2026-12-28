@@ -30,7 +30,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * matching metadata-free [BrowseEntryRemote.RegularFile] rows are rebuilt on load.
  * Rows with known file size or modification time are retained.
  */
-internal class FolderIndexDisk(val sourceDir: File) {
+internal class FolderIndexDisk(val sourceDir: File, private val layoutVersion: Int = BROWSE_LAYOUT_VERSION) {
     data class Meta(val version: Int, val configKey: String)
 
     // Keep tag updates independent of the (potentially much larger) directory listing.
@@ -58,25 +58,25 @@ internal class FolderIndexDisk(val sourceDir: File) {
     fun readMeta(): Meta? {
         val file = metaFile(sourceDir)
         val parsed = decodeFile<FolderIndexMetaFile>(file) ?: return null
-        if (parsed.version != LAYOUT_VERSION) return null
+        if (parsed.version != layoutVersion) return null
         return Meta(parsed.version, parsed.configKey)
     }
 
     fun writeMeta(configKey: String): Boolean {
         sourceDir.mkdirs()
-        return encodeFile(metaFile(sourceDir), FolderIndexMetaFile(LAYOUT_VERSION, configKey))
+        return encodeFile(metaFile(sourceDir), FolderIndexMetaFile(layoutVersion, configKey))
     }
 
     fun readListing(relativeDir: String): List<BrowseEntryRemote>? {
         val file = listingFile(sourceDir, relativeDir)
-        return parseListingFile(file)?.entries
+        return parseListingFile(file, layoutVersion)?.entries
     }
 
     fun writeListing(relativeDir: String, entries: List<BrowseEntryRemote>): Boolean {
         val key = normalizeDir(relativeDir)
         val file = listingFile(sourceDir, key)
         val dto = FolderIndexListingFile(
-            version = LAYOUT_VERSION,
+            version = layoutVersion,
             dir = key,
             entries = compactListingEntries(entries).map(FolderIndexEntryFile::fromRemote),
         )
@@ -120,7 +120,7 @@ internal class FolderIndexDisk(val sourceDir: File) {
         val out = LinkedHashMap<String, List<BrowseEntryRemote>>()
         listings.walkTopDown().forEach { file ->
             if (!isListingJson(file)) return@forEach
-            val parsed = parseListingFile(file) ?: return@forEach
+            val parsed = parseListingFile(file, layoutVersion) ?: return@forEach
             out[parsed.dir] = parsed.entries
         }
         return out
@@ -136,7 +136,8 @@ internal class FolderIndexDisk(val sourceDir: File) {
     )
 
     companion object {
-        const val LAYOUT_VERSION = 13
+        const val BROWSE_LAYOUT_VERSION = 14
+        const val SERVER_LAYOUT_VERSION = 1
         const val LEGACY_BLOB_VERSION = 5
 
         private const val MAX_SEGMENT_LEN = 200
@@ -317,9 +318,9 @@ internal class FolderIndexDisk(val sourceDir: File) {
             return true
         }
 
-        private fun parseListingFile(file: File): ParsedListing? {
+        private fun parseListingFile(file: File, layoutVersion: Int): ParsedListing? {
             val parsed = decodeFile<FolderIndexListingFile>(file) ?: return null
-            if (parsed.version != LAYOUT_VERSION) return null
+            if (parsed.version != layoutVersion) return null
             val entries = runCatching {
                 expandListingEntries(parsed.entries.map { it.toRemote() })
             }.onFailure { logcat("FolderIndex", it) }.getOrNull() ?: return null
@@ -405,15 +406,22 @@ private data class FolderIndexEntryFile(
     val autoPromotionCount: Int = 0,
     val isDvdFolder: Boolean = false,
     val music: IndexedAlbums? = null,
+    val comicCandidates: List<ComicCandidate> = emptyList(),
     val pageCount: Int = 0,
     val pageCountCapped: Boolean = false,
     val imageFileNames: List<String> = emptyList(),
     val fileName: String? = null,
     val parentRelativeName: String? = null,
+    val caption: CatalogCaption? = null,
+    val plexMetadata: PlexMetadata? = null,
+    val plexKind: PlexKind? = null,
+    val library: MediaLibrary? = null,
+    val addedAtMs: Long = 0L,
 ) {
     fun toRemote(): BrowseEntryRemote = when (kind) {
         KIND_DIRECTORY -> BrowseEntryRemote.Directory(
             name = name,
+            caption = caption,
             relativeName = relativeName ?: name,
             hasVideo = hasVideo,
             hasGallery = hasGallery,
@@ -430,9 +438,15 @@ private data class FolderIndexEntryFile(
             autoPromotionCount = autoPromotionCount,
             isDvdFolder = isDvdFolder,
             music = music,
+            comicCandidates = comicCandidates,
+            library = library,
+            plexKind = plexKind,
+            plexMetadata = plexMetadata,
+            addedAtMs = addedAtMs,
         )
         KIND_FOLDER_GALLERY -> BrowseEntryRemote.FolderGallery(
             name = name,
+            caption = caption,
             relativeName = relativeName ?: "",
             pageCount = pageCount,
             pageCountCapped = pageCountCapped,
@@ -445,8 +459,10 @@ private data class FolderIndexEntryFile(
         )
         KIND_ARCHIVE -> BrowseEntryRemote.ArchiveGallery(
             name = name,
+            caption = caption,
             fileName = fileName ?: name,
             parentRelativeName = parentRelativeName.orEmpty(),
+            addedAtMs = addedAtMs,
             size = size,
             lastModifiedMs = lastModifiedMs,
             pageCount = pageCount,
@@ -455,6 +471,10 @@ private data class FolderIndexEntryFile(
         )
         KIND_VIDEO -> BrowseEntryRemote.VideoFile(
             name = name,
+            caption = caption,
+            addedAtMs = addedAtMs,
+            plexKind = plexKind,
+            plexMetadata = plexMetadata,
             fileName = fileName ?: name,
             size = size,
             lastModifiedMs = lastModifiedMs,
@@ -463,6 +483,8 @@ private data class FolderIndexEntryFile(
         )
         KIND_FILE -> BrowseEntryRemote.RegularFile(
             name = name,
+            caption = caption,
+            addedAtMs = addedAtMs,
             fileName = fileName ?: name,
             size = size,
             lastModifiedMs = lastModifiedMs,
@@ -483,6 +505,7 @@ private data class FolderIndexEntryFile(
             is BrowseEntryRemote.Directory -> FolderIndexEntryFile(
                 kind = KIND_DIRECTORY,
                 name = entry.name,
+                caption = entry.caption,
                 hidden = entry.hidden,
                 virtual = entry.virtual,
                 relativeName = entry.relativeName,
@@ -498,10 +521,16 @@ private data class FolderIndexEntryFile(
                 autoPromotionCount = entry.autoPromotionCount,
                 isDvdFolder = entry.isDvdFolder,
                 music = entry.music,
+                comicCandidates = entry.comicCandidates,
+                library = entry.library,
+                plexKind = entry.plexKind,
+                plexMetadata = entry.plexMetadata,
+                addedAtMs = entry.addedAtMs,
             )
             is BrowseEntryRemote.FolderGallery -> FolderIndexEntryFile(
                 kind = KIND_FOLDER_GALLERY,
                 name = entry.name,
+                caption = entry.caption,
                 hidden = entry.hidden,
                 virtual = entry.virtual,
                 relativeName = entry.relativeName,
@@ -514,7 +543,9 @@ private data class FolderIndexEntryFile(
             )
             is BrowseEntryRemote.ArchiveGallery -> FolderIndexEntryFile(
                 kind = KIND_ARCHIVE,
+                addedAtMs = entry.addedAtMs,
                 name = entry.name,
+                caption = entry.caption,
                 hidden = entry.hidden,
                 virtual = entry.virtual,
                 lastModifiedMs = entry.lastModifiedMs,
@@ -526,6 +557,10 @@ private data class FolderIndexEntryFile(
             is BrowseEntryRemote.VideoFile -> FolderIndexEntryFile(
                 kind = KIND_VIDEO,
                 name = entry.name,
+                caption = entry.caption,
+                addedAtMs = entry.addedAtMs,
+                plexKind = entry.plexKind,
+                plexMetadata = entry.plexMetadata,
                 hidden = entry.hidden,
                 virtual = entry.virtual,
                 lastModifiedMs = entry.lastModifiedMs,
@@ -535,6 +570,8 @@ private data class FolderIndexEntryFile(
             is BrowseEntryRemote.RegularFile -> FolderIndexEntryFile(
                 kind = KIND_FILE,
                 name = entry.name,
+                caption = entry.caption,
+                addedAtMs = entry.addedAtMs,
                 hidden = entry.hidden,
                 virtual = entry.virtual,
                 lastModifiedMs = entry.lastModifiedMs,
@@ -552,6 +589,7 @@ internal data class IndexedMusic(
     val tags: com.hippo.ehviewer.ui.music.MusicTags,
     val entries: List<com.hippo.ehviewer.ui.music.PlaylistEntry>? = null,
     val charset: Int? = null,
+    val serverRelations: ServerItemRelations? = null,
 )
 
 @Serializable
@@ -559,6 +597,17 @@ internal data class MusicStamp(val name: String, val size: Long, val modified: L
 
 @Serializable
 internal data class IndexedGroups(val files: List<MusicStamp>, val groups: List<List<Int>>) {
+    fun orderedAlbum(rows: Map<String, IndexedMusic>): Map<String, IndexedMusic>? {
+        val order = groups.singleOrNull() ?: return null
+        if (!matches(files) || rows.size != files.size) return null
+        return order.associate { index ->
+            val file = files[index]
+            val row = rows[file.name] ?: return null
+            if (file.size != row.size || file.modified != row.modified) return null
+            file.name to row
+        }
+    }
+
     // Playback can receive the same directory in server or natural filename order.
     // Preserve the saved disc/track order while translating indices to this listing.
     fun groupsFor(current: List<MusicStamp>, allowReorder: Boolean): List<List<Int>>? {

@@ -31,7 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -41,6 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.fork.SwipeToDismissBox
 import androidx.compose.material3.fork.rememberSwipeToDismissBoxState
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,11 +114,22 @@ import com.hippo.ehviewer.ui.openLocalFolderPhotoGrid
 import com.hippo.ehviewer.ui.openSmbFolderPhotoGrid
 import com.hippo.ehviewer.ui.openWebDavFolderPhotoGrid
 import com.hippo.ehviewer.ui.tools.awaitConfirmationOrCancel
+import com.hippo.ehviewer.util.ensureLocalNetworkPermission
+import com.hippo.ehviewer.webdav.WebDavPasswordStore
 import com.hippo.ehviewer.webdav.WebDavRepository
+import com.hippo.ehviewer.webdav.isMediaServer
+import com.hippo.ehviewer.webdav.isNavidrome
+import com.hippo.ehviewer.webdav.isOpds
+import com.hippo.ehviewer.webdav.isVideoServer
+import com.hippo.ehviewer.webdav.mediaSyncEnabled
+import com.hippo.ehviewer.webdav.musicSyncEnabled
+import com.hippo.ehviewer.webdav.refreshNavidromeHistory
+import com.hippo.ehviewer.webdav.refreshServerHistory
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,6 +179,7 @@ internal fun <T> historyWindows(
     historyPages(limits, load).map { page -> page.copy(rows = folders + page.rows) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Destination<RootGraph>
 @Composable
 fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Screen(navigator) {
@@ -216,7 +233,22 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
             }
         }
     }
-    val historySection = if (searching || omni) temporarySection else HistorySection.fromPref(historySectionPref)
+    val catalogSources by remember {
+        com.hippo.ehviewer.webdav.WebDavRepository.sourcesFlow().map { sources ->
+            sources.filter { it.isOpds || it.isMediaServer }.associateBy { it.id }
+        }
+    }.collectAsState(initial = emptyMap())
+    val catalogs = remember(catalogSources) {
+        catalogSources.mapValues { (_, source) ->
+            when {
+                source.isOpds -> HistorySection.Opds
+                source.isNavidrome -> HistorySection.Music
+                else -> HistorySection.Plex
+            }
+        }
+    }
+    val requestedSection = if (searching || omni) temporarySection else HistorySection.fromPref(historySectionPref)
+    val historySection = if (requestedSection in listOf(HistorySection.Opds, HistorySection.Plex) && requestedSection !in catalogs.values) HistorySection.Media else requestedSection
     val selectSection: (HistorySection) -> Unit = {
         if (searching || omni) temporarySection = it else Settings.historySection.value = it.prefValue
     }
@@ -244,6 +276,7 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
     val hiddenIndicators = rememberHiddenHistoryIndicators(historySource)
     val defaultMask by Settings.historyDefaultFilter.collectAsState()
     val historyKey = HistoryListKey(
+        catalogs = catalogs,
         defaultMask = defaultMask,
         keyword = filterQuery,
         section = historySection,
@@ -471,6 +504,45 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
         )
     }
 
+    val saveHistory by Settings.saveHistory.collectAsState()
+    val saveVideoHistory by Settings.saveVideoHistory.collectAsState()
+    val saveFileHistory by Settings.saveFileHistory.collectAsState()
+    val syncMusicHistory by Settings.syncMusicHistory.collectAsState()
+    val syncVideoHistory by Settings.syncMediaHistory.collectAsState()
+    val servers = remember(catalogSources, saveVideoHistory, saveFileHistory, syncVideoHistory, syncMusicHistory) {
+        catalogSources.values.filter { it.isVideoServer && saveVideoHistory && syncVideoHistory || it.isNavidrome && saveFileHistory && syncMusicHistory }
+    }
+    val refreshEnabled = saveHistory && servers.isNotEmpty()
+    val pullState = rememberPullToRefreshState()
+    var refreshing by remember { mutableStateOf(false) }
+    fun refreshHistory() {
+        if (!refreshEnabled || refreshing) return
+        refreshing = true
+        scrollScope.launch {
+            try {
+                if (!with(context) { ensureLocalNetworkPermission() }) return@launch
+                val failed = mutableListOf<String>()
+                for (server in servers) {
+                    if (!Settings.saveHistory.value) break
+                    if (server.isNavidrome && !musicSyncEnabled || server.isVideoServer && !mediaSyncEnabled) continue
+                    try {
+                        withIOContext {
+                            val password = WebDavPasswordStore.get(server.id)
+                            if (server.isNavidrome) refreshNavidromeHistory(server, password) else refreshServerHistory(server, password)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        failed += server.displayName
+                    }
+                }
+                if (failed.isNotEmpty()) snackbar(context.getString(R.string.history_server_error, failed.joinToString()))
+            } finally {
+                refreshing = false
+            }
+        }
+    }
+
     SearchBarScreen(
         onFilterChange = { keyword = it },
         onFocusChange = { searchFocused = it },
@@ -493,19 +565,27 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
             }
         },
         trailingIcon = {
-            IconButton(
-                onClick = {
-                    launch {
-                        awaitConfirmationOrCancel(
-                            confirmText = R.string.clear_all,
-                            text = { Text(text = stringResource(id = R.string.clear_all_history)) },
-                        )
-                        EhDB.clearHistoryInfo()
+            Row {
+                if (refreshEnabled) {
+                    IconButton(onClick = ::refreshHistory, enabled = !refreshing, shapes = IconButtonDefaults.shapes()) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.history_server_refresh))
                     }
-                },
-                shapes = IconButtonDefaults.shapes(),
-            ) {
-                Icon(imageVector = Icons.Default.ClearAll, contentDescription = null)
+                }
+                IconButton(
+                    enabled = !refreshing,
+                    onClick = {
+                        launch {
+                            awaitConfirmationOrCancel(
+                                confirmText = R.string.clear_all,
+                                text = { Text(text = stringResource(id = R.string.clear_all_history)) },
+                            )
+                            EhDB.clearHistoryInfo()
+                        }
+                    },
+                    shapes = IconButtonDefaults.shapes(),
+                ) {
+                    Icon(imageVector = Icons.Default.ClearAll, contentDescription = null)
+                }
             }
         },
     ) { paddingValues ->
@@ -568,7 +648,11 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
         LaunchedEffect(directoryItems.isEmpty()) {
             if (directoryItems.isEmpty()) folderOffset = 0
         }
-        Column(Modifier.fillMaxSize().padding(top = topInset).nestedScroll(headerConnection)) {
+        Column(
+            Modifier.fillMaxSize().padding(top = topInset)
+                .pullToRefresh(isRefreshing = refreshing, state = pullState, enabled = refreshEnabled, onRefresh = ::refreshHistory)
+                .nestedScroll(headerConnection),
+        ) {
             Column(Modifier.scrollable(headerDrag, Orientation.Vertical)) {
                 if (directoryItems.isNotEmpty()) {
                     // Measure at most one viewport while keeping filters below the last folder.
@@ -603,6 +687,8 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
                                         showPages = showPages,
                                         showProgress = showProgress,
                                         modifier = Modifier.fillMaxWidth().hiddenBadge(info.gid in hiddenIndicators, grid = false),
+                                        catalog = catalogs[info.historyWebDavSourceId()],
+                                        catalogIcon = catalogSources[info.historyWebDavSourceId()]?.sourceIcon(),
                                         overflow = overflowFor(info),
                                     )
                                 }
@@ -615,6 +701,8 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
                                     onLongClick = { deleteEntry(info) },
                                     onCaptionLongClick = { openFolderFromHistory(context, info, filterQuery) },
                                     modifier = Modifier.thenIf(animateItems) { animateItem() }.hiddenBadge(info.gid in hiddenIndicators, grid = true),
+                                    catalog = catalogs[info.historyWebDavSourceId()],
+                                    catalogIcon = catalogSources[info.historyWebDavSourceId()]?.sourceIcon(),
                                     overflow = overflowFor(info),
                                 )
                             }
@@ -629,7 +717,7 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
                         }
                     }
                 }
-                HistoryFilters(historySection, selectSection, filterScroll, folderToggle.padding(horizontal = GalleryGridDefaults.margin()))
+                HistoryFilters(historySection, catalogs.values, selectSection, filterScroll, folderToggle.padding(horizontal = GalleryGridDefaults.margin()))
             }
             if (filesReady) {
                 // Dispose outgoing item animations even when the new filter is empty.
@@ -678,6 +766,8 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
                                         showPages = showPages,
                                         showProgress = showProgress,
                                         modifier = Modifier.fillMaxWidth().hiddenBadge(info.gid in hiddenIndicators, grid = false),
+                                        catalog = catalogs[info.historyWebDavSourceId()],
+                                        catalogIcon = catalogSources[info.historyWebDavSourceId()]?.sourceIcon(),
                                         overflow = overflowFor(info),
                                     )
                                 }
@@ -692,6 +782,8 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
                                     showPages = showPages,
                                     showProgress = showProgress,
                                     modifier = Modifier.thenIf(animateItems) { animateItem() }.hiddenBadge(info.gid in hiddenIndicators, grid = true),
+                                    catalog = catalogs[info.historyWebDavSourceId()],
+                                    catalogIcon = catalogSources[info.historyWebDavSourceId()]?.sourceIcon(),
                                     overflow = overflowFor(info),
                                 )
                             }
@@ -701,6 +793,11 @@ fun AnimatedVisibilityScope.HistoryScreen(navigator: DestinationsNavigator) = Sc
             }
         }
 
+        if (refreshEnabled || refreshing) {
+            Box(Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.TopCenter) {
+                PullToRefreshDefaults.Indicator(state = pullState, isRefreshing = refreshing)
+            }
+        }
         if (directoryItems.isEmpty() && historyItems.isEmpty() && currentPage?.hasMore == false) {
             Column(
                 modifier = Modifier.padding(paddingValues).padding(horizontal = marginH).fillMaxSize(),
@@ -728,24 +825,9 @@ private const val HISTORY_DIRECTORY_GRID_ROWS = 1
 private val HISTORY_DIRECTORY_SECTION_GAP = 6.dp
 
 @Composable
-private fun HistoryFilters(selected: HistorySection, select: (HistorySection) -> Unit, scroll: ScrollState, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        for (section in HistorySection.entries) {
-            val active = section == selected
-            val colors = MaterialTheme.colorScheme
-            TextButton(
-                onClick = { select(section) },
-                shape = ShapeDefaults.Medium,
-                colors = ButtonDefaults.textButtonColors(
-                    containerColor = if (active) colors.secondaryContainer else colors.surfaceContainer,
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
-                Text(stringResource(section.label), color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant)
-            }
-        }
+private fun HistoryFilters(selected: HistorySection, catalogs: Collection<HistorySection>, select: (HistorySection) -> Unit, scroll: ScrollState, modifier: Modifier = Modifier) {
+    val sections = HistorySection.entries.filter { section ->
+        (section != HistorySection.Opds && section != HistorySection.Plex) || section in catalogs
     }
+    BrowseFilterButtons(sections, selected, HistorySection::label, select, modifier, scroll)
 }

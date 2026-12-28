@@ -146,6 +146,7 @@ import com.hippo.ehviewer.library.UsbVolumes
 import com.hippo.ehviewer.library.hideDuplicateGalleriesPreferMediaStore
 import com.hippo.ehviewer.library.resolveFavoriteBrowseSources
 import com.hippo.ehviewer.library.safFolderLabel
+import com.hippo.ehviewer.library.serverDisplayPath
 import com.hippo.ehviewer.library.toBaseGalleryInfo
 import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.ui.destinations.BrowseScreenDestination
@@ -968,7 +969,7 @@ private fun ExplorerWindowList(
                 items(windows, key = { "w-${it.id}" }) { window ->
                     val source = windowSourceName(window, roots, smb, webDav)
                     val pathKey = SavedExplorerPaths.encode(window.kind, window.sourceId, window.relativePath)
-                    val savedAlready = pathKey in savedKeys
+                    val savedAlready = SavedExplorerPaths.isSaved(window.kind, window.sourceId, window.relativePath, savedKeys)
                     ExplorerPathRow(
                         title = windowRowTitle(window, source),
                         subtitle = windowSubtitle(source, window.relativePath),
@@ -1028,9 +1029,25 @@ private fun ExplorerWindowList(
                 )
             }
             items(saved, key = { "s-${it.key}" }) { item ->
+                val source = webDav.firstOrNull { item.kind == ExplorerWindows.Kind.WebDav && it.id == item.sourceId }
+                val library by produceState<com.hippo.ehviewer.library.MediaLibrary?>(null, source, item.relativePath) {
+                    if (source == null) return@produceState
+                    val path = item.relativePath
+                    if (path.isEmpty() || '/' in path && com.hippo.ehviewer.library.serverLibraryViewParent(path) == null) return@produceState
+                    val root = path.substringBefore('/')
+                    value = com.ehviewer.core.util.withIOContext {
+                        com.hippo.ehviewer.webdav.remoteCatalog.cachedLibrary(source, root)
+                            ?: com.hippo.ehviewer.library.NetworkFolderIndexCache.loadWebDav(
+                                source.id,
+                                com.hippo.ehviewer.webdav.WebDavGateway.sourceConfigKey(source),
+                                "",
+                            )?.filterIsInstance<com.hippo.ehviewer.library.BrowseEntryRemote.Directory>()
+                                ?.firstOrNull { com.hippo.ehviewer.library.serverHistoryKey(it.relativeName) == com.hippo.ehviewer.library.serverHistoryKey(root) }?.library
+                    }
+                }
                 ExplorerPathRow(
                     title = item.title,
-                    leadingIcon = if (choosingUpload && item.kind != ExplorerWindows.Kind.Local) Icons.Default.FileDownload else explorerSourceIcon(item.kind),
+                    leadingIcon = if (choosingUpload && item.kind != ExplorerWindows.Kind.Local) Icons.Default.FileDownload else library?.folderIcon() ?: explorerSourceIcon(item.kind),
                     subtitle = windowSubtitle(item.sourceName, item.relativePath),
                     active = false,
                     onClick = {
@@ -1724,6 +1741,7 @@ private fun openWebDavRoot(
 ) {
     val fromHistory = navTab.fromHistoryFlag()
     val fromLibrary = navTab.fromLibraryFlag()
+    com.hippo.ehviewer.webdav.MediaAccess.open(source)
     ExplorerWindows.prepareSpawn()
     BrowseSession.setWebDavSegments(source.id, emptyList())
     BrowseSession.setWebDavPhotoGrid(source.id, null)
@@ -1778,11 +1796,11 @@ private fun windowSourceName(
 
 private fun windowRowTitle(window: ExplorerWindows.Window, source: String): String {
     if (window.relativePath.isBlank()) return source.ifBlank { window.title }
-    return window.title.ifBlank { window.relativePath.substringAfterLast('/') }
+    return window.title.ifBlank { window.relativePath.substringAfterLast('/') }.serverDisplayPath()
 }
 
 private fun windowSubtitle(source: String, relativePath: String): String {
     if (relativePath.isBlank()) return source
-    if (source.isBlank()) return relativePath
-    return source + ExplorerWindows.SUBTITLE_SEP + relativePath
+    if (source.isBlank()) return relativePath.serverDisplayPath()
+    return source + ExplorerWindows.SUBTITLE_SEP + relativePath.serverDisplayPath()
 }

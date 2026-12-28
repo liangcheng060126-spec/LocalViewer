@@ -362,10 +362,14 @@ data class FolderPick(
     val listLine: BrowseListLine? = null,
     val uploadSource: TransferLocation? = null,
     val removalSource: TransferLocation? = null,
+    val fileOperationsWritable: Boolean = true,
     val gallery: Boolean = false,
     val galleryImageNames: List<String>? = null,
     val playlistSource: PlaylistSource? = null,
 )
+
+internal val FolderPick.fileMutationSource
+    get() = (removalSource ?: uploadSource).takeIf { fileOperationsWritable }
 
 internal fun FolderPick.transferFile(): TransferFile? = uploadSource?.let { source ->
     TransferFile(source, title, isFolder, listLine?.sizeBytes ?: 0L, listLine?.lastModifiedMs ?: 0L)
@@ -402,6 +406,7 @@ fun BrowseOverflowActions.toPick(music: PlaylistSource? = playlistSource): Folde
         listLine = listLine,
         uploadSource = uploadSource,
         removalSource = removalSource,
+        fileOperationsWritable = fileOperationsWritable,
         gallery = kind == BrowseOverflowKind.Gallery,
         galleryImageNames = galleryImageNames,
         playlistSource = music,
@@ -1652,7 +1657,7 @@ private fun SelectionOverflowControl(
     val enableFileDeletion = Settings.enableFileDeletion.asMutableState().value
     val removablePicks = if (enableFileDeletion) {
         picks.filter {
-            (it.removalSource ?: it.uploadSource)?.let { source ->
+            it.fileMutationSource?.let { source ->
                 com.hippo.ehviewer.library.canRemoveItem(source, removalAction)
             } == true
         }
@@ -1781,7 +1786,7 @@ private fun SelectionOverflowControl(
                             menu = false
                             scope.launch {
                                 val requests = removablePicks.mapNotNull { pick ->
-                                    val source = pick.removalSource ?: pick.uploadSource ?: return@mapNotNull null
+                                    val source = pick.fileMutationSource ?: return@mapNotNull null
                                     TransferFile(
                                         source,
                                         pick.title,

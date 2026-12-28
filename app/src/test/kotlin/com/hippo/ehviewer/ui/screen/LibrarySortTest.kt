@@ -6,6 +6,9 @@ import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_IMAGE_FILE
 import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_VIDEO_FILE
 import com.ehviewer.core.database.model.LOCAL_GALLERY_KIND_VIDEO_FOLDER
 import com.ehviewer.core.database.model.LocalGalleryEntity
+import com.hippo.ehviewer.library.BrowseEntryRemote
+import com.hippo.ehviewer.library.DirPresence
+import com.hippo.ehviewer.library.PlexMetadata
 import com.hippo.ehviewer.library.libraryImageFileId
 import com.hippo.ehviewer.library.libraryVideoFileId
 import com.hippo.ehviewer.library.libraryVideoFolderId
@@ -18,6 +21,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibrarySortTest {
+    @Test
+    fun serverPlaybackSortKeepsItemsWithMissingTimestampsLast() {
+        val older = BrowseEntryRemote.VideoFile("Episode", plexMetadata = PlexMetadata(lastViewedAtMs = 100))
+        val newer = BrowseEntryRemote.Directory(
+            "Series",
+            hasVideo = true,
+            hasGallery = false,
+            presence = DirPresence.Navigable,
+            plexMetadata = PlexMetadata(lastViewedAtMs = 200),
+        )
+        val unknown = BrowseEntryRemote.VideoFile("Another episode", lastModifiedMs = 300)
+        val otherUnknown = BrowseEntryRemote.VideoFile("Zero progress")
+        val entries = listOf(otherUnknown, unknown, newer, older)
+
+        assertEquals(listOf(newer, older, unknown, otherUnknown), ServerLibrarySort.LastPlayedDescending.order(entries))
+        assertEquals(listOf(older, newer, unknown, otherUnknown), ServerLibrarySort.LastPlayedAscending.order(entries))
+    }
+
+    @Test
+    fun galleryOrderUsesFolderDirectionUnlessOverridden() {
+        assertEquals(-1, galleryOrder(null, 0, -1))
+        assertEquals(1, galleryOrder(null, 1, -2))
+        assertEquals(-2, galleryOrder(null, 2, 1))
+        assertEquals(2, galleryOrder(2, 1, -1))
+        assertEquals(-1, galleryOrder(-1, 2, 2))
+        assertEquals(-2, galleryOrder(4, 2, 1))
+    }
+
     @Test
     fun videoIdsDoNotCollideWithGalleryFolder() {
         assertNotEquals(stableGalleryId(1L, "."), libraryVideoFolderId(1L, "."))

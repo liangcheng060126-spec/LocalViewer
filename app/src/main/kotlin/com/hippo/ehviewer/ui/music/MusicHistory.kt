@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.ui.music
 
 import com.ehviewer.core.database.model.ProgressInfo
+import com.ehviewer.core.database.model.WebDavSourceEntity
 import com.ehviewer.core.model.BaseGalleryInfo
 import com.ehviewer.core.model.GalleryInfo
 import com.hippo.ehviewer.EhDB
@@ -15,18 +16,27 @@ import com.hippo.ehviewer.library.LocalHistoryTarget
 import com.hippo.ehviewer.library.LocalLibrary
 import com.hippo.ehviewer.library.NetworkFolderIndexCache
 import com.hippo.ehviewer.library.NetworkFolderIndexCache.MusicFolderKey
+import com.hippo.ehviewer.library.ServerLocation
 import com.hippo.ehviewer.library.UsbVolumes
 import com.hippo.ehviewer.library.connectedHistoryRows
 import com.hippo.ehviewer.library.historyPages
 import com.hippo.ehviewer.library.listBrowseChildrenRaw
 import com.hippo.ehviewer.library.naturalCompare
+import com.hippo.ehviewer.library.serverLabel
 import com.hippo.ehviewer.smb.SmbGateway
 import com.hippo.ehviewer.smb.SmbPasswordStore
 import com.hippo.ehviewer.smb.SmbRepository
 import com.hippo.ehviewer.ui.main.BrowseCover
+import com.hippo.ehviewer.webdav.NAVIDROME_ALBUMS_BY_ID
+import com.hippo.ehviewer.webdav.RemoteCatalog
+import com.hippo.ehviewer.webdav.ServerMusicView
 import com.hippo.ehviewer.webdav.WebDavGateway
 import com.hippo.ehviewer.webdav.WebDavPasswordStore
 import com.hippo.ehviewer.webdav.WebDavRepository
+import com.hippo.ehviewer.webdav.isMediaServer
+import com.hippo.ehviewer.webdav.isNavidrome
+import com.hippo.ehviewer.webdav.navidromeLabel
+import com.hippo.ehviewer.webdav.remoteCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,12 +121,14 @@ private fun MusicTrack.albumInfo(tags: MusicTags): BaseGalleryInfo {
         is LocalHistoryTarget.WebDavFile -> target.remotePath
         else -> ""
     }.substringBeforeLast('/', "").substringAfterLast('/')
-    val title = tags.albumTitle(parent.ifBlank { name })
+    val title = tags.albumTitle(parent.serverLabel().ifBlank { name })
     return LocalHistory.musicAlbumInfo(target, title, "album:${tags.album.orEmpty()}\u0000${tags.albumArtist.orEmpty()}")
         .withArtwork()
 }
 
-internal val MusicTrack.progressKey get() = entry?.let { "index:${it.ordinal}" } ?: name
+internal val MusicTrack.progressKey get() = entry?.let { "index:${it.ordinal}" }
+    ?: (source as? BrowseCover.WebDav)?.let { ServerLocation.parse(it.remoteRelativeFile)?.identity }
+    ?: name
 
 // Older non-CUE playlists stored only the stem. CUE titles carry album metadata.
 internal fun musicHistoryTitle(name: String, stored: String?): String? = if (isPlaylist(name) && !name.endsWith(".cue", true) && !name.endsWith(".iso", true)) name else stored
@@ -252,11 +264,10 @@ internal object MusicHistory {
             }
             is BrowseCover.WebDav -> {
                 val dir = origin.remoteRelativeFile.substringBeforeLast('/', "")
-                WebDavGateway.listChildFiles(
-                    requireNotNull(WebDavRepository.load(origin.sourceId)),
-                    WebDavPasswordStore.get(origin.sourceId),
-                    dir,
-                ).associate {
+                val server = requireNotNull(WebDavRepository.load(origin.sourceId))
+                val password = WebDavPasswordStore.get(origin.sourceId)
+                if (server.isMediaServer) return reopenServerAlbum(info, server, password, dir, remoteCatalog)
+                WebDavGateway.listChildFiles(server, password, dir).associate {
                     val location = origin.copy(remoteRelativeFile = WebDavGateway.joinRelative(dir, it.name))
                     it.name to MusicTrack(it.name, location, it.size, it.lastModifiedMs)
                 }
@@ -274,6 +285,35 @@ internal object MusicHistory {
         return reopenAlbum(info, audio)
     }
 
+    internal suspend fun reopenServerAlbum(
+        info: GalleryInfo,
+        server: WebDavSourceEntity,
+        password: String,
+        dir: String,
+        catalog: RemoteCatalog,
+    ): List<MusicTrack> {
+        val saved = ServerLocation.parse(info.uploader.orEmpty().substringAfterLast('\u0000'))
+        if (server.isNavidrome && saved != null && saved.album.isNotEmpty()) {
+            val album = saved.copy(id = saved.album, album = "").segment(navidromeLabel(info.title.orEmpty()))
+            val library = dir.substringBefore('/').takeIf { ServerLocation.parse(it)?.service == "nl" }
+            val albums = library?.let { ServerMusicView.Albums.path(it).joinToString("/") } ?: NAVIDROME_ALBUMS_BY_ID
+            val path = "$albums/$album"
+            return serverAlbumTracks(server.id, path, null, catalog.list(server, password, path, false))
+        }
+        if (saved != null && saved.album.isNotEmpty() && ServerLocation.parse(dir)?.id != saved.album) {
+            val album = saved.copy(id = saved.album, album = "").segment(info.title.orEmpty().replace('/', ' '))
+            val path = WebDavGateway.joinRelative(dir.substringBeforeLast('/', ""), album)
+            val items = catalog.list(server, password, path, false)
+            return serverAlbumTracks(server.id, path, null, items)
+        }
+        val parent = if (dir.isEmpty()) null else catalog.item(server, password, dir)
+        val cover = parent?.poster?.let { BrowseCover.WebDav(server.id, parent.musicArtworkPath ?: HistoryThumbKey.plexPosterPath(dir)) }
+        val tracks = serverAlbumTracks(server.id, dir, cover, catalog.list(server, password, dir, false))
+        // A server album already defines the queue, even when artists or file tags vary by track.
+        if (parent?.musicAlbum == true) return tracks
+        return reopenAlbum(info, tracks) { requireNotNull(it.indexedTags) }
+    }
+
     // A history row points at the last played file. Other albums can be interleaved
     // in filename order, so use the same grouping and track order as folder view.
     internal suspend fun reopenAlbum(
@@ -283,7 +323,12 @@ internal object MusicHistory {
     ): List<MusicTrack> {
         val name = LocalHistory.fileNameOfHistory(info)
         val songs = audio.sortedWith { a, b -> naturalCompare(a.name, b.name) }
-        val recorded = songs.indexOfFirst { it.name == name }
+        val savedTrack = (LocalHistory.parse(info) as? LocalHistoryTarget.WebDavFile)?.let { ServerLocation.parse(it.remotePath) }
+        val recorded = if (savedTrack == null) {
+            songs.indexOfFirst { it.name == name }
+        } else {
+            songs.indexOfFirst { it.progressKey == savedTrack.identity }
+        }
         val anchor = songs.getOrNull(recorded)?.let { track ->
             val tags = read(track)
             track.embeddedAlbum(tags)?.let {

@@ -28,6 +28,16 @@ object FolderSearch {
         return if (hasWildcard(q)) globMatches(name, q) else name.contains(q, ignoreCase = true)
     }
 
+    internal fun matchesChild(child: RemoteChild, query: String): Boolean {
+        if (nameMatches(child.mediaEntry?.name ?: child.name, query)) return true
+        child.mediaEntry?.caption?.music?.let { song ->
+            return listOf(song.artist, song.albumArtist, song.album, song.path).any { it.isNotBlank() && nameMatches(it, query) }
+        }
+        val metadata = (child.mediaEntry as? BrowseEntryRemote.VideoFile)?.plexMetadata ?: return false
+        return metadata.serverPath.isNotBlank() &&
+            (nameMatches(metadata.serverFileName, query) || nameMatches(metadata.serverPath, query))
+    }
+
     fun smbSearchPattern(query: String): String {
         val q = query.trim()
         if (q.isEmpty()) return ""
@@ -126,8 +136,14 @@ object FolderSearch {
         child: RemoteChild,
         zipAsDir: Boolean,
     ): BrowseEntryRemote {
-        val display = relFromRoot.ifEmpty { child.name }
+        val display = relFromRoot.ifEmpty { child.name }.let { if (child.mediaEntry != null) it.serverDisplayPath() else it }
         val rel = relFromRoot.ifEmpty { child.name }
+        when (val entry = child.mediaEntry) {
+            is BrowseEntryRemote.RegularFile -> return entry.copy(name = display, fileName = rel)
+            is BrowseEntryRemote.VideoFile -> return entry.copy(name = display, fileName = rel)
+            is BrowseEntryRemote.Directory -> return entry.copy(name = display, relativeName = rel)
+            else -> Unit
+        }
         val hidden = child.hidden
         return when {
             child.isDirectory || (zipAsDir && isZipArchiveFileName(child.name)) ->
@@ -225,7 +241,7 @@ object FolderSearch {
                                     continue
                                 }
                                 val childRel = joinRelative(dir, child.name)
-                                if (nameMatches(child.name, q)) {
+                                if (matchesChild(child, q)) {
                                     val rel = relativeFromRoot(searchRoot, childRel)
                                     val hit = hitFromChild(rel, child, zipAsDir)
                                     synchronized(hits) {
