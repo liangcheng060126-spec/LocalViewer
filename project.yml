@@ -1,0 +1,44 @@
+name: LocalViewerReader
+options:
+  minimumXcodeGenVersion: "2.44.1"
+  xcodeVersion: "16.4"
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_BITCODE: NO
+    LV_BUILD_CHANNEL: local
+targets:
+  LocalViewerReader:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App
+      - path: Core
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_NAME: LocalViewerReader
+        PRODUCT_BUNDLE_IDENTIFIER: moe.tarsin.localviewer.ios
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Config/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: NO
+schemes:
+  LocalViewerReader:
+    build:
+      targets:
+        LocalViewerReader: all
+    run:
+      config: Debug
+    archive:
+      config: Release

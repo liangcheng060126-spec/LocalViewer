@@ -1,0 +1,49 @@
+# LocalViewer Reader — iOS 原生分支
+
+独立 SwiftUI / UIKit 本地阅读器，Stage 0 + Stage 1 实现，Android 阅读规则基线 **1.14.28.1**。工程、Scheme、Product 均为 `LocalViewerReader`，Bundle ID `moe.tarsin.localviewer.ios`，版本 `1.0.0 (1)`。
+
+本分支是与 Android 历史无父提交关系的 `ios-custom` 根分支。Android 工作树、其他分支和 ADB 设备不参与构建或运行。
+
+## 工具链与构建
+
+- iOS 16.0；iPhone / iPad；Swift 5 语言模式（`SWIFT_VERSION=5.0`），并发检查 `minimal`。
+- 云端基线 Xcode 16.4；Swift Package tools 5.9；零第三方运行时依赖。
+- 固定 XcodeGen 2.44.1；官方包 SHA-256：`a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73`。
+- Windows：`python scripts/verify-ios.py`；Git Bash 分别执行 `bash -n scripts/install-xcodegen.sh` 和 `bash -n scripts/build-unsigned-ipa.sh`。
+- macOS：`swift test`，然后 `bash scripts/build-unsigned-ipa.sh`。脚本也会先运行静态检查及核心测试。
+- GitHub Actions 仅在 `ios-custom` push 或手动 dispatch 时构建；默认分支尚未注册此工作流时，首次使用由 push 入口触发。Codemagic 可手动选取本分支，两者调用同一打包脚本。
+- 产物：`build/ios-artifacts/LocalViewerReader-1.0.0-1-ios-arm64-unsigned.ipa` 与 `SHA256SUMS.txt`。脚本检查 `iphoneos`、Mach-O `IOS` 平台、arm64、无签名/描述文件，以及可执行文件、图标与双语资源。
+
+Windows 结构检查不能替代 Swift 类型检查、macOS `swift test`、Xcode 编译和 iPhone 验收。本次不自动推送远端。未签名 IPA 需通过有效签名方式安装。
+
+## 本地书库
+
+从 Files 导入单个/多个 PDF、TXT、系统支持的图片、ZIP/CBZ，或完整图片文件夹；支持“使用 LocalViewer Reader 打开”。外部文件只读复制，安全作用域授权在复制和枚举完成后释放。导入依次使用 NSFileCoordinator、私有 Staging、格式验证、流式 SHA-256、封面、同卷移动和原子索引。
+
+内部数据位于 Application Support 的 `Library/<UUID>`、`Trash/<UUID>`、`Staging`、`library.json`、`progress.json` 与 `operations.json`。操作日志先于移动/删除写入，启动恢复未完成操作；没有日志的未提交 staging 会被清理。正式书库不暴露给 Files；Documents/Imports 为可见交换区。回收站恢复保留 UUID 和进度；彻底删除仅操作已入回收站的内部副本。
+
+图片和 PDF 使用统一 UICollectionView 阅读画布，按需渲染、独立封面与 96 MiB 页面缓存、串行重解码、单元格请求取消和文档代次校验。初显长边最多 4096px，缩放后最多 8192px，封面 512px。支持 LTR、RTL、纵向分页、Webtoon、纵向连续和横条；横屏双页、封面独页、双页间距可设置。保留其余布局枚举编号供未来扩展。
+
+TXT 支持自动/手动 UTF-8、UTF-16LE/BE、GB18030、GBK、Big5；BOM 优先，64 KiB 样本检查允许仅在样本边缘回退最多 3 字节。CoreText 分页使用 UTF-16 位置；章节识别包含中文/繁体/罗马数字/Markdown/卷/特殊标题与印刷目录折叠。目录可搜索；无章节时提供页码；书名首行指向第 0 页。旋转或修改字号重新分页并恢复锚点，进度写入防抖 1 秒，退出或失活立即刷新。
+
+## 定制手势
+
+1. 图片和 TXT 长按进入准备态，松手开始连翻；普通 PDF 可按住即播。长按成立后记录手指原点；方向只锁一次。上下调速，左滑选择滚动、右滑选择翻页；PDF 不提供左右切换模式。
+2. 长按放大默认关闭。开启倍率 `1.2 / 1.4 / 1.6 / 1.8 / 2.0×`，初次恢复 `1.6×`；200ms 激活，普通松手复原，可选再次长按切换，拖动 2×；第二指加入保留当前比例交给捏合。TXT 始终用长按连翻。
+3. `image_auto_turn_mode` 与 `ebook_auto_turn_mode` 分开保存，`reader_auto_turn_position` 共享。仅有效水平模式选择保存记忆；非法值由当前布局回退。默认速率 2 页/秒，滑轨顶部 12 页/秒，底部 60 秒/页；采用 Kotlin 半值舍入规则。
+4. 阅读器由独立 `fullScreenCover` 打开，提供明确返回按钮。左缘中段 `24×min(200,H)pt`，右移超过 10pt 且大于纵移 1.5 倍时打开目录。其他边缘区域留给页面/系统。120pt（iPad 104pt）为约 2cm 的初始校准值。
+5. 默认单击不等待双击，连点逐次响应且禁止自动跨文件。仅连翻活跃时跟踪双击停止（300ms、40pt）。可选双击缩放具有独立延迟路径；播放态双击停止优先。速度浮条 3 秒收起、触摸暂停计时、1× 复位；多指、目录/菜单、首尾、失活和退出均统一停止，恢复此前屏幕常亮状态。
+
+## 解析安全与隐私
+
+ZIP 支持 Stored / raw Deflate / data descriptor，随机访问中央目录与本地头，不整体展开。拒绝加密、多卷、ZIP64、绝对路径、上级路径、反斜杠/盘符、符号链接、重名覆盖、重叠记录、区间越界与 CRC 错误。中央目录≤32 MiB，条目≤50,000，单页和单条压缩输入≤128 MiB，声明总大小≤8 GiB，膨胀比≤1000。Compression 分块处理并要求 END、精确输出长度与 CRC，防止无进展循环。
+
+ComicInfo.xml 限制 1…524,288 字节、深度≤32，拒绝 DTD/实体声明和外部实体。只读取根节点直接子字段 Series/Number/Title/Writer，每字段≤512 UTF-16 单元。错误元信息不阻止普通图书读取。
+
+首帧后约 2 秒自动运行轻量离线自检，与手动操作共享任务。设置中的“运行自检并复制报告”仅由用户操作复制。报告由枚举与固定字段类型构造，Markdown 内嵌同一份 JSON；只输出应用/规则版本、渠道、设备类别、系统主次版本、是否实体设备与固定探针状态。没有任意错误文本、书名、文件名、路径、内容、地址、凭据、Token、设备标识或堆栈字段。真实手势保持 `untested`，不以模拟探针推断通过。
+
+## 复核与验收
+
+文件职责见 `docs/FILE-MANIFEST.md`，验证与重点风险见 `docs/VALIDATION.md`。SwiftPM 测试覆盖速度曲线、方向锁、点击/双击、播放积分、双页、编码、目录、XML、ZIP 与白名单。首次云构建应先确认 `swift test`，再审查 Xcode SDK/Swift 类型结果。真机需覆盖 D01–D20：导入、极速连点、长按方向锁、浮条、捏合/长按缩放、横屏/RTL/独页封面、目录边缘手势、字符锚点、锁屏/来电、回收站和长时间高速播放。
+
+Stage 2 网络来源与音视频、Stage 3 媒体服务器不在此版本范围。许可证 GPL-3.0；章节词汇来源的 MIT 声明保留在 NOTICE。

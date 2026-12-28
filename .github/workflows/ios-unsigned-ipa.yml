@@ -1,0 +1,43 @@
+name: LocalViewer Reader unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-custom]
+permissions:
+  contents: read
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          preferred=/Applications/Xcode_16.4.app/Contents/Developer
+          if [[ -d "$preferred" ]]; then
+            echo "DEVELOPER_DIR=$preferred" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Using runner default Xcode"
+            find /Applications -maxdepth 1 -name 'Xcode*.app' -print
+            xcode-select -p
+          fi
+      - name: Verify, swift test and build
+        env:
+          LV_BUILD_CHANNEL: github
+        run: bash scripts/build-unsigned-ipa.sh
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: LocalViewerReader-ios-arm64-unsigned
+          path: |
+            build/ios-artifacts/*.ipa
+            build/ios-artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

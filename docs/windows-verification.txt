@@ -1,0 +1,46 @@
+Windows verification - 2026-12-29
+
+$ python scripts/verify-ios.py
+PASS required file structure
+PASS YAML syntax, target ownership, iOS16 / Swift5 settings and dual-cloud triggers
+PASS plist / privacy XML, asset JSON and real RGB 1024x1024 PNG
+PASS 106 bilingual keys, placeholders and five exact reading labels
+PASS 37 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS diagnostic whitelist and embedded Stored / Deflate / image fixtures
+PASS XcodeGen 2.44.1 SHA-256 pin, shared dual-cloud build and unsigned arm64 IPA guards
+PASS source hygiene: 60 files; 18 Swift test methods registered (execution requires Swift)
+PASS verify-ios: 5172 checks; structural verification only, macOS swift test / xcodebuild still required
+
+$ python -S scripts/verify-ios.py
+PASS required file structure
+PASS YAML syntax, target ownership, iOS16 / Swift5 settings and dual-cloud triggers
+PASS plist / privacy XML, asset JSON and real RGB 1024x1024 PNG
+PASS 106 bilingual keys, placeholders and five exact reading labels
+PASS 37 Swift files: delimiters, imports boundary, unique entry, API denylist, rules and parser guards
+PASS diagnostic whitelist and embedded Stored / Deflate / image fixtures
+PASS XcodeGen 2.44.1 SHA-256 pin, shared dual-cloud build and unsigned arm64 IPA guards
+PASS source hygiene: 60 files; 18 Swift test methods registered (execution requires Swift)
+PASS verify-ios: 5169 checks; structural verification only, macOS swift test / xcodebuild still required
+
+$ Git Bash -n scripts/build-unsigned-ipa.sh
+PASS bash -n scripts/build-unsigned-ipa.sh
+
+$ Git Bash -n scripts/install-xcodegen.sh
+PASS bash -n scripts/install-xcodegen.sh
+
+$ python -m py_compile verifier and asset generator
+PASS Python syntax compilation
+
+NOT RUN swift test: Swift toolchain is not installed on this Windows host.
+NOT RUN xcodebuild / IPA / device acceptance: macOS Xcode and an iPhone are not available in this task.
+
+$ git -C Android branch --show-current
+local-custom
+
+$ git -C Android rev-parse HEAD
+c4c5921d4e6514b76c8179ec5699b7e5e587d2de
+
+$ git -C Android status --porcelain
+
+PASS Android local-custom baseline is unchanged and the working tree is clean.
+No git push and no ADB commands were executed.

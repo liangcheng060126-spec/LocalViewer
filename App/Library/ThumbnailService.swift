@@ -1,0 +1,12 @@
+import Foundation
+import UIKit
+
+actor ThumbnailService {
+    let root: URL
+    init(root: URL) { self.root = root }
+    func create(id: UUID, source: ReaderPageSource) throws {
+        let image = try source.render(page: 0, target: CGSize(width: 512, height: 512))
+        guard let data = image.jpegData(compressionQuality: 0.8) else { throw DocumentError.corrupt }
+        try data.write(to: root.appendingPathComponent(id.uuidString + ".jpg"), options: .atomic)
+    }
+}
